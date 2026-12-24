@@ -1,0 +1,51 @@
+From 1b58a0d229fb03dc5a9d183adfda6da0f7fe4904 Mon Sep 17 00:00:00 2001
+From: ai-dev-workflow contributors <noreply@example.invalid>
+Date: Wed, 23 Sep 2026 05:53:52 +0800
+Subject: [PATCH 3/4] =?UTF-8?q?docs(style-guide):=20=E8=A3=9C=E4=B8=8A?=
+ =?UTF-8?q?=E7=94=A2=E5=9C=96=E5=BE=8C=E7=9A=84=E4=B8=89=E4=BB=B6=E7=B5=84?=
+ =?UTF-8?q?=E9=A9=97=E8=AD=89=EF=BC=88code=20review=20=E7=99=BC=E7=8F=BE?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+self_check 全數 OK 的情況下，上游 lint-skin.py 仍抓出 4 張圖的
+aria-labelledby ID 與檔名 slug 不符。self_check 只驗「ID 有沒有
+prefix」，不驗「prefix 是否等於檔名」，而 ID 不夠獨特會讓多張 SVG
+內嵌同頁時互相搶 accessible name。
+
+把產圖後的最小驗證組合寫明為三件組：
+- self_check.py   可存取性契約、單檔安全
+- lint-skin.py    顏色/字體/a11y ID 對照 style-guide
+- lint-render.py  斷網實際渲染
+
+三者都過之後仍要渲染 PNG 用眼睛看——先前兩個缺陷（arrow label 語意
+歸屬、activation bar 跨 region divider）只有肉眼抓得到。
+---
+ skills/diagram-design/references/style-guide.md | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/skills/diagram-design/references/style-guide.md b/skills/diagram-design/references/style-guide.md
+index 0a75b46..4260a4d 100644
+--- a/skills/diagram-design/references/style-guide.md
++++ b/skills/diagram-design/references/style-guide.md
+@@ -274,4 +274,15 @@ T-003 在它全數回報 `OK` 的情況下，仍以肉眼抓到兩項缺陷：
+ - arrow label 與另一條無關連線同高，幾何合法但語意歸屬混淆；
+ - 時序圖 activation bar 跨越 `alt` region divider，等於宣告該 actor 在另一分支也活躍。
+ 
+-**產圖後一律渲染成 PNG 用眼睛看過**，不可只信 self_check。
++第三個案例來自 code review：`self_check` 全數 `OK`，但上游的 `lint-skin.py` 抓出 **4 張圖的 `aria-labelledby` ID 與檔名 slug 不符**。`self_check` 只驗「ID 有沒有 prefix」，不驗「prefix 是否等於檔名」，而 ID 不夠獨特會讓多張 SVG 內嵌同頁時互相搶 accessible name。
++
++**產圖後的最小驗證組合（三者缺一不可）**：
++
++```bash
++PY=<專案>/.venv/bin/python
++$PY ~/.claude/skills/diagram-design/scripts/self_check.py <file>.html   # 可存取性契約、單檔安全
++$PY <專案>/upstream/scripts/lint-skin.py <file>.html                     # 顏色/字體/a11y ID 對照 style-guide
++$PY <專案>/upstream/scripts/lint-render.py <file>.html                   # 斷網實際渲染（network: MAP * ~NOTFOUND）
++```
++
++三者都過之後，**仍要渲染成 PNG 用眼睛看過**——前兩個缺陷就是只有肉眼才抓得到的。
+-- 
+2.39.5 (Apple Git-154)
+

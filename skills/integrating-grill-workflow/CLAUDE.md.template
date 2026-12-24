@@ -1,0 +1,204 @@
+# {project-name} - 專案覆寫
+
+> 本檔案整合全區規則與 grill-me 工作流程系統。
+
+---
+
+## 一、啟用技能
+
+| 技能 | 用途 | 觸發時機 |
+|------|------|---------|
+| `grill-me` (zh-TW) | 需求訪談鎖定 | 需求模糊、需要共同理解時 |
+| `grilling` (zh-TW) | 徹底訪談技法 | 需要追問、挖掘细节时 |
+| `grill-with-docs` (zh-TW) | 訪談 + ADR | 需要留下架構決策記錄時 |
+| `domain-modeling` (zh-TW) | 領域模型建立 | 術語需要統一、建立共享語言時 |
+
+### 技能位置
+
+Skills 位於全區（扁平目錄）：
+
+```
+~/.claude/skills/
+├── grill-me/            # 需求訪談
+├── grilling/            # 徹底訪談
+├── grill-with-docs/     # 訪談 + ADR
+└── domain-modeling/     # 領域模型
+```
+
+### 使用方式
+
+```bash
+/grill-me        # 啟動需求訪談（無狀態）
+/grilling        # 啟動徹底訪談
+/grill-with-docs # 訪談並建立 ADR + 術語表
+/domain-modeling # 建立領域模型
+```
+
+---
+
+## 二、工作流程：6-stage 生產線
+
+本專案採用 **6-stage 生產線**，整合 grill-me 技能與 dispatch-task-execution。
+
+```mermaid
+flowchart TD
+    subgraph Stage1["Stage 1: grill-me"]
+        A1[啟動 /grill-me] --> A2[需求訪談]
+        A2 --> A3{共同理解？}
+        A3 -->|否| A2
+        A3 -->|是| A4[產出需求摘要]
+    end
+
+    subgraph Stage2["Stage 2: Specification"]
+        A4 --> B1[撰寫規格書]
+        B1 --> B2[todo/spec/{需求名稱}.md]
+    end
+
+    subgraph Stage3["Stage 3: Task Planning"]
+        B2 --> C1[建立 T-XXX 任務]
+        C1 --> C2[todo/todo.md]
+    end
+
+    subgraph Stage4["Stage 4: dispatch-task-execution"]
+        C2 --> D1[執行實作]
+        D1 --> D2{通過？}
+        D2 -->|否| D3[分析修正]
+        D3 --> D1
+        D2 -->|是| D4[產出 task-report]
+    end
+
+    subgraph Stage5["Stage 5: Testing"]
+        D4 --> E1[執行測試]
+        E1 --> E2{通過？}
+        E2 -->|否| E3[修正]
+        E3 --> E1
+    end
+
+    subgraph Stage6["Stage 6: Review"]
+        E2 -->|是| F1[Code Review]
+        F1 --> F2{通過？}
+        F2 -->|否| F3[修改]
+        F3 --> F1
+        F2 -->|是| F4[完成]
+    end
+```
+
+### Stage 1-3 負責單位：人（grill-me 技能）
+
+| Stage | 動作 | 產出 |
+|--------|------|------|
+| 1 | `/grill-me` 訪談 | 需求摘要 |
+| 2 | 撰寫規格書 | `todo/spec/{需求名稱}.md` |
+| 3 | 建立派工單 | `todo/todo.md` 含 T-XXX |
+
+### Stage 4-6 負責單位：AI（dispatch-task-execution）
+
+| Stage | 動作 | 產出 |
+|--------|------|------|
+| 4 | 執行實作 | `./report/T-XXX_*_執行報告.md` |
+| 5 | 測試驗證 | 測試報告 |
+| 6 | Code Review | Review 記錄 |
+
+---
+
+## 三、PHP/ThinkPHP 專用提問題庫
+
+當偵測到以下關鍵字，主動使用提問題庫進行訪談：
+
+| 關鍵字 | 問題類型 |
+|--------|---------|
+| `模組`、`功能`、`業務` | 模組層級問題 |
+| `Controller`、`Model`、`Service` | ThinkPHP 實作問題 |
+| `資料庫`、`Migration`、`索引` | 資料庫設計問題 |
+| `API`、`REST`、`JSON` | 前端整合問題 |
+| `測試`、`單元測試`、`整合測試` | 測試策略問題 |
+
+### 問題庫位置
+
+詳見全區技能 `~/.claude/skills/zh-TW/README.md` 第 8 章。
+
+---
+
+## 四、檔案結構
+
+```
+{project-name}/
+├── .claude/
+│   └── CLAUDE.md          ←  本檔案（專案覆寫）
+├── todo/
+│   ├── todo.md            ←  派工單（T-XXX 任務）
+│   └── spec/              ←  規格書目錄
+│       └── {需求名稱}.md
+├── report/                ←  task-report 產出
+│   └── T-XXX_*.md
+└── app/                   ←  應用程式碼目錄
+```
+
+> **Skills 集中於全區**：`~/.claude/skills/grill-me/` 等（扁平目錄，所有專案共用）
+
+### 版控排除設定
+
+本整合產生的檔案**僅影響本地**，已加入 `.git/info/exclude`：
+
+```gitignore
+# grill-me workflow
+.claude/
+todo/
+report/
+```
+
+---
+
+## 五、與全區規則的關係
+
+### 引用（全區規則仍然有效）
+
+| 全區規則 | 本專案行為 |
+|---------|-----------|
+| `document-output-standards` | ✅ 所有文件輸出強制遵循 |
+| `dispatch-task-execution` | ✅ Stage 4-6 使用此技能執行 |
+| `ponytail-ZH` | ✅ 寫程式前必須通過 6 階梯審查 |
+| RTK | ✅ 所有 CLI 命令透過 rtk proxy |
+
+### 覆寫內容
+
+| 項目 | 全區預設 | 本專案覆寫 |
+|------|---------|-----------|
+| 技能觸發 | 無 | 啟用 grill-me 系列（zh-TW） |
+| 工作流程 | 無 | 6-stage 生產線 |
+| 提問題庫 | 無 | PHP/ThinkPHP 專用（18 題） |
+| 前置階段 | 假設規格書已存在 | grill-me 作為 Stage 1 |
+
+---
+
+## 六、觸發關鍵字對照
+
+| 關鍵字 | 觸發技能 | 說明 |
+|--------|---------|------|
+| `開始執行` | `dispatch-task-execution` | 執行派工單任務 |
+| `派工`、`Ralph Loop` | `dispatch-task-execution` | 批次執行 |
+| `/grill-me` | grilling 技能 | 需求訪談 |
+| `/grilling` | grilling 技能 | 徹底訪談 |
+| `/grill-with-docs` | grill-with-docs 技能 | 訪談 + ADR |
+| `/domain-modeling` | domain-modeling 技能 | 領域模型 |
+| `進度報告`、`彙整` | `create-report` | 階段進度彙整 |
+| `PHP`、`ThinkPHP` | 提問題庫 | 主動觸發 PHP 相關問題 |
+
+---
+
+## 七、禁忌（Ponytail 應用）
+
+根據 `ponytail-ZH` 程式碼極簡原則，以下行為在本專案**禁止**：
+
+| 禁忌 | 說明 |
+|------|------|
+| YAGNI | 不寫「未來可能需要」的功能 |
+| 過度抽象 | 不建立無法命名的抽象層 |
+| 猜測性設定 | 不設定無法驗證的參數 |
+| 過度文件化 | 不寫没人會讀的註解 |
+
+---
+
+> **建立時間**：{date}
+> **版本**：v1.0.0
+> **整合方式**：使用 integrating-grill-workflow skill

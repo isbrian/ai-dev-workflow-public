@@ -1,0 +1,120 @@
+From 17bc4a67b3e12d0eb86f0c25f637273dd5804742 Mon Sep 17 00:00:00 2001
+From: ai-dev-workflow contributors <noreply@example.invalid>
+Date: Wed, 23 Sep 2026 05:20:49 +0800
+Subject: [PATCH 2/4] =?UTF-8?q?docs(style-guide):=20=E8=A3=9C=E4=B8=8A?=
+ =?UTF-8?q?=E7=B9=81=E4=B8=AD=E5=9C=A8=E5=9C=B0=E8=A6=8F=E7=AF=84=EF=BC=88?=
+ =?UTF-8?q?T-003/T-004=20=E5=AF=A6=E6=B8=AC=E6=B2=89=E6=BE=B1=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+上游 style-guide.md 的繁中章節正確但有涵蓋缺口，另有幾項只有實測才會
+發現的陷阱。補 5 節：
+
+1. 字體由本機提供不走 Google Fonts，含 --font-serif 的 TC/KR 排序理由
+   （KR 字體也含漢字，排前面會讓繁中變韓式字形）
+2. fragment guard 也要切換 register — 上游只列舉 arrow label/eyebrow/
+   legend 三種 slot，漏了 guard，但 8px mono 對 Han 同樣不可讀
+3. 寬度計算要逐字元判斷 East Asian Width，不可按語言分類計數
+   （會靜默漏掉半形數字與標點）
+4. 不可用 document.fonts.check() 判斷 CJK 字體（假陰性），改用 CDP
+   getPlatformFontsForNode；variable font 會回報成 "Thin" 屬正常
+5. self_check 通過不等於圖是對的 — 它不驗語意佈局
+
+同內容亦存為 ~/.diagram-design/profiles/tw-default.md，供日後衍生
+客戶品牌 profile 時保留這些規範。
+---
+ .../diagram-design/references/style-guide.md  | 80 +++++++++++++++++++
+ 1 file changed, 80 insertions(+)
+
+diff --git a/skills/diagram-design/references/style-guide.md b/skills/diagram-design/references/style-guide.md
+index b60f499..0a75b46 100644
+--- a/skills/diagram-design/references/style-guide.md
++++ b/skills/diagram-design/references/style-guide.md
+@@ -195,3 +195,83 @@ Four options:
+ - **Paper is warm-neutral, not pure white**: pure white turns the design sterile. Pick a cream, bone, or light grey with a hint of warmth.
+ - **Dot pattern is optional, not default**: the 22×22 dot pattern is an opt-in "dotted paper" variant (good for long-form editorial hero diagrams). The default background is a clean `paper` fill, no pattern. When the pattern is enabled, it should sit at ~10% opacity of `ink` on `paper` — visible but quiet.
+ - **Container is clean by default**: the diagram sits directly on the page paper, no secondary container background or border. A framed variant (`paper-2` bg + `rule` border + 8px radius + padding) is available as an opt-in for card-heavy layouts, but don't reach for it by default — the extra chrome fights the figure.
++
++---
++
++## 繁中在地補充（tw-default profile）
++
++本節為本地補充，不在上游 `style-guide.md` 內。來源是 2026-09-23 的 T-003／T-004 實測，
++每一條都有對應的驗證證據，見 `report/T-003_*`、`report/T-004_*`。
++
++### 1. 字體由本機提供，不走 Google Fonts
++
++五個 `assets/template*.html` 的 `<link href="https://fonts.googleapis.com/...">` 已移除
++（`local-tw` 分支 commit `57a047a`）。產出的 HTML **不得**向第三方發出任何請求。
++
++字體改由本機安裝提供，皆為 SIL OFL 1.1：
++
++```bash
++brew install --cask font-geist font-geist-mono font-instrument-serif \
++                    font-noto-sans-tc font-noto-serif-tc
++```
++
++`--font-serif` 已補上 `'Noto Serif TC'`，且置於 `'Noto Serif'` 之後、`'Noto Serif KR'` 之前。
++順序有意義：`Noto Serif` 必須先於 CJK serif（上游規則），而 **KR 字體本身也含漢字**，
++若讓 KR 排在 TC 前面，繁中會被解析成韓式漢字字形。
++
++**能力邊界**：這達成的是「零外連」，不是「字體可攜」。把 HTML 寄給沒裝這些字體的收件者，
++對方仍會 fallback。要單檔可攜需 subset + data URI 內嵌（見 T-005），
++但那需要 patch `self_check.py` 與 `lint-render.py` 的 `url()` 白名單。
++
++### 2. fragment guard 也要切換 register（補上游缺口）
++
++上游的 register 切換規則只列舉三種 slot：**arrow labels、eyebrows、legend text**。
++但時序圖 `alt`／`opt`／`loop` 的 **guard**（`type-sequence.md` 規定為 Geist Mono 8px）
++條件完全相同——Han 在 8px mono 沒有字面、不可讀。
++
++因此中文 guard 比照辦理：**12px sans、weight 500、無 tracking、無 uppercase**。
++
++```svg
++<text x="X+12" y="GUARD_Y" fill="#4f5d75" font-size="12" font-weight="500"
++      font-family="'Geist', 'Noto Sans TC', 'PingFang TC', sans-serif">［檢查通過］</text>
++```
++
++全形方括號 `［］` 各計 1em，與其他全形標點一致。
++
++### 3. 寬度計算：逐字元判斷，不要按語言分類
++
++上游 per-character contract 已正確涵蓋全形 = 1em，實測每字精確 12.0px、誤差 0。
++**真正的陷阱是按語言分類計數**：`請求項 v2.1` 是 3 個全形 + 5 個半形，
++用「中文字數 × 1em + 英文字母數 × 0.6em」會靜默漏掉 `2`、`.`、`1`。
++
++正確做法是逐字元判斷 East Asian Width（W／F 計 1em，其餘計該字面的 Latin advance
++≈ 0.60em sans／0.62em mono）。
++
++### 4. 不要用 `document.fonts.check()` 判斷 CJK 字體
++
++它對 Noto Sans TC／Noto Serif TC **會回 False 的假陰性**——預設探測字串是 Latin 的
++`BESbswy`，而 CJK 字體的 unicode-range 切片不含那些字元。
++
++要確認實際生效的字體，用 CDP：
++
++```python
++cdp = page.context.new_cdp_session(page)
++cdp.send("DOM.enable"); cdp.send("CSS.enable")
++cdp.send("CSS.getPlatformFontsForNode", {"nodeId": node_id})["fonts"]
++```
++
++它回報瀏覽器實際取字的字體，是最權威的判斷方式。
++
++**注意**：variable font（`NotoSansTC[wght].ttf`）的 familyName 會回報成
++`Noto Sans TC Thin`——那是 `wght` 軸最小值的基礎 instance 名稱，
++**不代表實際渲染字重**。不要據此判定字重有誤。
++
++### 5. self_check 通過不等於圖是對的
++
++`self_check.py` 驗的是可存取性契約、單檔安全性與動效規則，**不驗語意佈局**。
++T-003 在它全數回報 `OK` 的情況下，仍以肉眼抓到兩項缺陷：
++
++- arrow label 與另一條無關連線同高，幾何合法但語意歸屬混淆；
++- 時序圖 activation bar 跨越 `alt` region divider，等於宣告該 actor 在另一分支也活躍。
++
++**產圖後一律渲染成 PNG 用眼睛看過**，不可只信 self_check。
+-- 
+2.39.5 (Apple Git-154)
+

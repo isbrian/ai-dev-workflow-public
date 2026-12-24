@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# git pull 後唯讀提醒：比對 skills/ 目錄清單差異與 vendor 宣告／patch 變動，不比對 skill 內容、不自動修復。
+#
+# T-020（P1-3）擴充三項「本機狀態」檢查：
+#   1. 已安裝的 skill symlink 是否仍指向本 repo（被刪／被實體檔取代／指向錯誤）
+#   2. ~/.claude/scripts/ 的 hook 副本是否與 repo 一致（副本落後 = 護欄可能未生效）
+#   3. ~/.claude/skills/ 舊 git repo 的工作樹是否乾淨（symlink 被吃掉的來源）
+# T-021（P2-1）再補第 4 項「版本契約」檢查：
+#   4. 本機 live 版本（HEAD）與 repo tag 是否對得上（符合「必須打 tag」條件卻沒打 tag → 提醒）
+# 全部唯讀：只用 readlink／cmp／git status，不寫入、不自動修復。
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${REPO_ROOT}"
+
+CLAUDE_DIR="${HOME}/.claude"
+SKILLS_TARGET_DIR="${CLAUDE_DIR}/skills"
+HOOKS_SRC_DIR="${REPO_ROOT}/hooks"
+HOOKS_TARGET_DIR="${CLAUDE_DIR}/scripts"
+
+# ponytail: stdlib: git ls-tree --name-only <rev>:skills | upgrade if: 需要遞迴比對子目錄內容
+before="$(git ls-tree --name-only 'HEAD@{1}:skills' 2>/dev/null || true)"
+after="$(git ls-tree --name-only 'HEAD:skills' 2>/dev/null || true)"
+
+if [ "${before}" != "${after}" ]; then
+  added="$(comm -13 <(echo "${before}" | sort) <(echo "${after}" | sort))"
+  removed="$(comm -23 <(echo "${before}" | sort) <(echo "${after}" | sort))"
+  echo "[ai-dev-workflow] skills/ 目錄結構有變動："
+  [ -n "${added}" ] && echo "${added}" | sed 's/^/    + 新增: /'
+  [ -n "${removed}" ] && echo "${removed}" | sed 's/^/    - 移除: /'
+  echo "[ai-dev-workflow] 請執行 ./bootstrap/install.sh 同步 symlink"
+fi
+
+# vendor 的鎖定 commit 或 patch 變了：本機 upstream/ 不在版控內，不會跟著 pull 更新
+vendor_changed="$(git diff --name-only 'HEAD@{1}' HEAD -- 'vendor/*/vendor.env' 'vendor/*/patches/*' 2>/dev/null || true)"
+if [ -n "${vendor_changed}" ]; then
+  echo "[ai-dev-workflow] vendor 宣告或 patch 有變動："
+  echo "${vendor_changed}" | sed 's/^/    ~ /'
+  echo "[ai-dev-workflow] 請執行 ./bootstrap/install.sh --with-vendors 後跑 ./scripts/verify-environment.sh"
+fi
+
+# Codex 的 ~/.codex/AGENTS.md 與 Antigravity 的 ~/.gemini/GEMINI.md 是規則內文副本，rules/（含 rules/modules/）變了要重跑 install.sh 才會同步
+if ! git diff --quiet 'HEAD@{1}' HEAD -- rules/ 2>/dev/null; then
+  rule_sync_targets=""
+  [ -d "${HOME}/.codex" ] && rule_sync_targets="${rule_sync_targets:+${rule_sync_targets}、}~/.codex/AGENTS.md"
+  [ -d "${HOME}/.gemini" ] && rule_sync_targets="${rule_sync_targets:+${rule_sync_targets}、}~/.gemini/GEMINI.md"
+  if [ -n "${rule_sync_targets}" ]; then
+    echo "[ai-dev-workflow] rules/（含 rules/modules/）有變動，請執行 ./bootstrap/install.sh 同步 ${rule_sync_targets}"
+  fi
+fi
+
+# 全域 hook 腳本部署到 ~/.claude/scripts/，hooks/ 變了要重跑 install.sh 才會更新本機
+# 排除 *.md：install.sh 只部署非 .md 檔（find ... ! -name '*.md'），
+# 只改 README 不會改動任何本機腳本，報出來是誤報噪音。
+hooks_changed="$(git diff --name-only 'HEAD@{1}' HEAD -- 'hooks/' ':(exclude)hooks/*.md' 2>/dev/null || true)"
+if [ -n "${hooks_changed}" ]; then
+  echo "[ai-dev-workflow] 全域 hook 腳本有變動："
+  echo "${hooks_changed}" | sed 's/^/    ~ /'
+  echo "[ai-dev-workflow] 請執行 ./bootstrap/install.sh 部署到 ~/.claude/scripts/，並跑 ./tests/hook-behavior-probe.sh 驗證行為"
+fi
+
+# Herdr template 是部署正本；只排除頂層說明檔，不能用 herdr/*.md。
+herdr_changed="$(git diff --name-only 'HEAD@{1}' HEAD -- 'herdr/' ':(exclude)herdr/README.md' 2>/dev/null || true)"
+if [ -n "${herdr_changed}" ]; then
+  echo "[ai-dev-workflow] Herdr 執行環境有變動："
+  echo "${herdr_changed}" | sed 's/^/    ~ /'
+  echo "[ai-dev-workflow] 請執行 ./bootstrap/install.sh 同步 Herdr 執行環境"
+fi
+
+# 重用唯一的渲染與漂移檢查器；未安裝 hc 時成功退出且不輸出提醒。
+if [ -x "${REPO_ROOT}/herdr/deploy.sh" ]; then
+  if ! herdr_check="$("${REPO_ROOT}/herdr/deploy.sh" --check 2>&1)"; then
+    echo "[ai-dev-workflow] Herdr 多代理執行環境與 repo 不一致："
+    printf '%s\n' "${herdr_check}" | sed 's/^/    /'
+    echo "[ai-dev-workflow] 請執行 ./bootstrap/install.sh 同步 Herdr 執行環境"
+  fi
+fi
+
+# ── T-020（P1-3）：本機狀態檢查 ───────────────────────────────────────────
+# 前面 4 類提醒偵測的是「repo 端有變動」；下面 3 項偵測的是「本機端已經偏離 repo」，
+# 兩者互補：repo 沒變但本機 symlink 被刪／副本落後，只有這 3 項抓得到。
+
+# 1. 已安裝的 skill symlink 是否健全
+#    repo 端每支 skill 在 ~/.claude/skills/ 應是 symlink 且指向本 repo；
+#    缺漏、指向錯誤、目標不存在、或被實體目錄取代，都列出來。
+if [ -d "${SKILLS_TARGET_DIR}" ]; then
+  link_problems=""
+  for skill_path in "${REPO_ROOT}"/skills/*/; do
+    [ -d "${skill_path}" ] || continue
+    [ -f "${skill_path}SKILL.md" ] || continue
+    name="$(basename "${skill_path}")"
+    src="${REPO_ROOT}/skills/${name}"
+    target="${SKILLS_TARGET_DIR}/${name}"
+    if [ -L "${target}" ]; then
+      current="$(readlink "${target}")"
+      if [ "${current}" != "${src}" ]; then
+        link_problems="${link_problems}    ! ${name}（symlink 指向錯誤：${current}）\n"
+      elif [ ! -e "${target}" ]; then
+        link_problems="${link_problems}    ! ${name}（symlink 目標不存在：${current}）\n"
+      fi
+    elif [ -e "${target}" ]; then
+      link_problems="${link_problems}    ! ${name}（不是 symlink，是實體目錄／檔案）\n"
+    else
+      link_problems="${link_problems}    ! ${name}（不存在 symlink）\n"
+    fi
+  done
+  if [ -n "${link_problems}" ]; then
+    echo "[ai-dev-workflow] 已安裝的 skill symlink 有異常："
+    printf "%b" "${link_problems}"
+    echo "[ai-dev-workflow] 請執行 ./bootstrap/install.sh 修復（見 docs/troubleshooting.md）"
+  fi
+fi
+
+# 2. hook 副本是否落後（比照 verify-environment.sh 的 cmp 判斷）
+#    副本模式（R1）代表 repo 改了不會自動生效，這裡把「落後」變成可被看見的事實。
+if [ -d "${HOOKS_SRC_DIR}" ] && [ -d "${HOOKS_TARGET_DIR}" ]; then
+  stale_hooks=""
+  while IFS= read -r src; do
+    rel="${src#"${HOOKS_SRC_DIR}/"}"
+    target="${HOOKS_TARGET_DIR}/${rel}"
+    if [ ! -e "${target}" ]; then
+      stale_hooks="${stale_hooks}    ~ ${rel}（本機缺少）\n"
+    elif ! cmp -s "${src}" "${target}"; then
+      stale_hooks="${stale_hooks}    ~ ${rel}（內容與 repo 不同）\n"
+    fi
+  done < <(find "${HOOKS_SRC_DIR}" -type f ! -name '*.md')
+  if [ -n "${stale_hooks}" ]; then
+    echo "[ai-dev-workflow] 全域 hook 副本與 repo 不一致（護欄可能未生效）："
+    printf "%b" "${stale_hooks}"
+    echo "[ai-dev-workflow] 請執行 ./bootstrap/install.sh 部署，並跑 ./tests/hook-behavior-probe.sh 驗證行為"
+  fi
+fi
+
+# 3. ~/.claude/skills/ 舊 git repo 的工作樹是否乾淨
+#    該 repo 的 HEAD 追蹤的是實體檔，symlink 相對它是未追蹤／已刪除項目 →
+#    任何 git 清理或還原操作都可能把 symlink 吃掉，且不會有任何人被通知。
+#    只看 tracked 變動（--untracked-files=no）：未追蹤的本機專屬 skill 是常態，
+#    全算進來會讓這條提醒每次 pull 都誤報，反而被忽略。
+legacy_repo="${SKILLS_TARGET_DIR}"
+if [ -d "${legacy_repo}/.git" ]; then
+  legacy_dirty="$(git -C "${legacy_repo}" status --porcelain --untracked-files=no 2>/dev/null || true)"
+  if [ -n "${legacy_dirty}" ]; then
+    legacy_count="$(printf "%s\n" "${legacy_dirty}" | grep -c . || true)"
+    echo "[ai-dev-workflow] ~/.claude/skills/ 舊 git repo 有未提交的 tracked 變動（${legacy_count} 筆），可能影響 symlink："
+    printf "%s\n" "${legacy_dirty}" | head -5 | sed 's/^/    ~ /'
+    echo "[ai-dev-workflow] 請先處理該 repo 的變動，詳見 report/T-020_漂移防復發_*.md"
+  fi
+fi
+
+# 4. 本機 live 版本 vs repo tag（T-021 P2-1）
+#    設計文件（docs/superpowers/specs/2026-09-01-ai-dev-workflow-repo-design.md）明定
+#    「必須打 tag」的條件：新增／刪除 skill、install.sh 或 verify-environment.sh 行為變更、
+#    rules/（含 rules/modules/）內容變更。改動符合條件卻沒有 tag，版本就無法被回溯
+#    （「這台機器當時跑哪一版流程」變成猜 SHA）→ 這裡把它變成可被看見的事實。
+#    只改 docs／README／typo 依設計文件「不打 tag」，保持安靜避免提醒被忽略。
+#    全部唯讀：不建立 tag、不 push，只提醒。
+#
+#    2026-11-26 裁決（維護者）：必打條件由四項擴充為六項——原四項只管「skill 的增刪」，
+#    漏掉「skill 的行為契約變了」；實測 v1.0 之後只有 skill 的 frontmatter／schema／
+#    validator 與 dispatch skill 的規範版本變了，流程契約已實質改變卻依條文不需打 tag，
+#    等於「這台機器跑哪一版」仍答不出來。第五項＝skill 行為契約（SKILL.md、schema、腳本），
+#    第六項＝其他流程腳本（scripts/ 底下的護欄腳本）。純文件維持不打 tag。
+#
+#    VERSION_REPO_DIR 讓行為測試能指向另一個 repo（測試用沙盒），預設就是本 repo。
+VERSION_REPO_DIR="${AI_DEV_WORKFLOW_VERSION_REPO:-${REPO_ROOT}}"
+# ponytail: stdlib: git describe --tags | upgrade if: 需要更精細的版本比對邏輯
+tag_exact="$(git -C "${VERSION_REPO_DIR}" describe --tags --exact-match HEAD 2>/dev/null || true)"
+tag_nearest="$(git -C "${VERSION_REPO_DIR}" describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
+
+if [ -z "${tag_nearest}" ]; then
+  echo "[ai-dev-workflow] 本機 live 版本沒有任何 repo tag 可對齊（此 repo 尚未打過 tag）："
+  echo "    請補 tag：git tag -a v1.0 -m \"...\"（tag 打在 develop 系列分支，main 由維護者手動處理）"
+else
+  tag_triggers=""
+  # 條件 1（2026-11-26 精準化）：新增／刪除 skill。
+  # 判準是「skill 目錄本身出現或消失」，不是「skills/ 底下多了一個檔」——
+  # 每支 skill 都有 skills/<name>/SKILL.md，用它判定才不會把新增 schema 誤報成「新增 skill」。
+  # .agents/skills/<name>/SKILL.md 是 Codex 端的同一批 skill（2026-11-26 納入版控），同樣算。
+  skills_added_removed="$(git -C "${VERSION_REPO_DIR}" diff --name-only --diff-filter=AD 'HEAD@{1}' HEAD -- 'skills/*/SKILL.md' '.agents/skills/*/SKILL.md' 2>/dev/null || true)"
+  if [ -n "${skills_added_removed}" ]; then
+    tag_triggers="${tag_triggers}新增／刪除 skill：$(printf '%s' "${skills_added_removed}" | tr '\n' ' ')\n"
+  fi
+  install_verify_changed="$(git -C "${VERSION_REPO_DIR}" diff --name-only 'HEAD@{1}' HEAD -- 'bootstrap/install.sh' 'scripts/verify-environment.sh' 2>/dev/null || true)"
+  if [ -n "${install_verify_changed}" ]; then
+    tag_triggers="${tag_triggers}install.sh／verify-environment.sh 行為變更：$(printf '%s' "${install_verify_changed}" | tr '\n' ' ')\n"
+  fi
+  rules_changed="$(git -C "${VERSION_REPO_DIR}" diff --name-only 'HEAD@{1}' HEAD -- 'rules/' 2>/dev/null || true)"
+  if [ -n "${rules_changed}" ]; then
+    tag_triggers="${tag_triggers}rules/（含 rules/modules/）內容變更：$(printf '%s' "${rules_changed}" | tr '\n' ' ')\n"
+  fi
+  # hook 腳本改動同樣改變流程行為（設計文件四項條件之外的一併納入）：
+  # hooks/ 是全域護欄版控來源、scripts/hooks/ 是 repo 內 hook 原始檔。
+  # 排除 *.md（純文件，install.sh 不部署 .md，屬設計文件的「不打 tag」範圍）。
+  hooks_behavior_changed="$(git -C "${VERSION_REPO_DIR}" diff --name-only 'HEAD@{1}' HEAD -- 'hooks/' ':(exclude)hooks/*.md' 'scripts/hooks/' ':(exclude)scripts/hooks/*.md' 2>/dev/null || true)"
+  if [ -n "${hooks_behavior_changed}" ]; then
+    tag_triggers="${tag_triggers}hook 行為變更：$(printf '%s' "${hooks_behavior_changed}" | tr '\n' ' ')\n"
+  fi
+  # 第五項（2026-11-26 裁決新增）：skill 行為契約變更。
+  # skill 的 frontmatter／schema／腳本一變，同樣的輸入會產生不同的驗收結果——
+  # 這是「這台機器跑的流程」改變，必須能回溯到某個 tag。
+  # 排除純文件（REFERENCE.md／CHANGELOG.md／README.md／*.template）：那是說明，不是契約。
+  # 排除 *.md 與 *.template 後仍會命中 SKILL.md，所以 SKILL.md 另外用獨立 pathspec 取，
+  # 且只用「修改」（新增／刪除整支 skill 由條件 1 涵蓋，避免同一件事報兩次）。
+  # .agents/skills/ 下的 4 支 openspec-*-change 是 Codex 端的 skill 定義（已納入版控），
+  # 改了同樣改變行為 → 一併納入本條件。
+  skill_contract_changed="$(git -C "${VERSION_REPO_DIR}" diff --name-only --diff-filter=AM 'HEAD@{1}' HEAD -- 'skills/' ':(exclude)**/*.md' ':(exclude)**/*.template' 2>/dev/null || true)"
+  skill_definition_changed="$(git -C "${VERSION_REPO_DIR}" diff --name-only --diff-filter=M 'HEAD@{1}' HEAD -- 'skills/**/SKILL.md' '.agents/skills/**/SKILL.md' 2>/dev/null || true)"
+  if [ -n "${skill_contract_changed}${skill_definition_changed}" ]; then
+    skill_contract_all="$(printf '%s\n%s' "${skill_contract_changed}" "${skill_definition_changed}" | grep -v '^$' | tr '\n' ' ')"
+    tag_triggers="${tag_triggers}skill 行為契約變更：${skill_contract_all}\n"
+  fi
+  # 第六項（2026-11-26 裁決新增）：其他流程腳本行為變更。
+  # scripts/ 下尚未被前四項涵蓋的腳本（例：scripts/guards/ 的 git clean 防護墊片），
+  # 同樣會改變這台機器的實際行為。scripts/hooks/ 與 verify-environment.sh 已由前項涵蓋，排除避免重複報。
+  flow_scripts_changed="$(git -C "${VERSION_REPO_DIR}" diff --name-only 'HEAD@{1}' HEAD -- 'scripts/' ':(exclude)**/*.md' ':(exclude)scripts/hooks/**' ':(exclude)scripts/verify-environment.sh' 2>/dev/null || true)"
+  if [ -n "${flow_scripts_changed}" ]; then
+    tag_triggers="${tag_triggers}其他流程腳本行為變更：$(printf '%s' "${flow_scripts_changed}" | tr '\n' ' ')\n"
+  fi
+  herdr_behavior_changed="$(git -C "${VERSION_REPO_DIR}" diff --name-only 'HEAD@{1}' HEAD -- 'herdr/' ':(exclude)herdr/README.md' 2>/dev/null || true)"
+  if [ -n "${herdr_behavior_changed}" ]; then
+    tag_triggers="${tag_triggers}Herdr 執行環境行為變更：$(printf '%s' "${herdr_behavior_changed}" | tr '\n' ' ')\n"
+  fi
+  if [ -n "${tag_triggers}" ] && [ -z "${tag_exact}" ]; then
+    ahead="$(git -C "${VERSION_REPO_DIR}" rev-list --count "${tag_nearest}..HEAD" 2>/dev/null || echo '?')"
+    echo "[ai-dev-workflow] 本次變動符合「必須打 tag」條件，但目前 live 版本（HEAD）不在任何 repo tag 上："
+    printf "%b" "${tag_triggers}" | sed 's/^/    - /'
+    echo "    最近 tag：${tag_nearest}（HEAD 已在它之後 ${ahead} 個 commit）"
+    echo "    請補 tag：git tag -a vX.Y -m \"...\"（tag 打在 develop 系列分支，main 由維護者手動處理）"
+  fi
+fi
+
+exit 0

@@ -1,0 +1,985 @@
+#!/usr/bin/env python3
+"""Helper CLI for rd-gemini (agy) launch, role-body extraction, and post-task audit.
+
+Zero external dependencies (Python 3 standard library only).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import posixpath
+import shutil
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+DEFAULT_TEMPLATE_FILE = "~/.config/herdr-core/templates/rd-gemini.md"
+DEFAULT_UNICODE_SCRIPT = "~/.claude/scripts/check-unicode-safety.js"
+DEFAULT_JA_VOCAB_SCRIPT = "~/.claude/scripts/ja-vocab-check.sh"
+
+RD_ROLE_NAMES = frozenset({"rd-gemini", "rd-codex"})
+
+UNSAFE_DIALOG_PATTERNS = (
+    "outside workspace",
+    "outside of workspace",
+    "outside the workspace",
+    "accept this file edit",
+    "allow reading",
+    "allow writing",
+    "permission required",
+    "approve edit",
+    "approve command",
+)
+
+JA_VOCAB_SUFFIXES = frozenset({".md", ".txt"})
+
+
+def _eprint(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 1: role-body
+# ---------------------------------------------------------------------------
+
+
+def extract_role_body(content: str) -> str:
+    """Strip leading YAML frontmatter delimited by '---' lines and leading blank lines.
+
+    Raises ValueError if valid frontmatter is missing.
+    """
+    lines = content.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        raise ValueError("Missing opening YAML frontmatter delimiter ('---') on line 1.")
+
+    closing_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].rstrip("\r\n") == "---":
+            closing_idx = idx
+            break
+
+    if closing_idx is None:
+        raise ValueError("Missing closing YAML frontmatter delimiter ('---').")
+
+    body_lines = lines[closing_idx + 1 :]
+    start_idx = 0
+    while start_idx < len(body_lines) and body_lines[start_idx].strip() == "":
+        start_idx += 1
+
+    return "".join(body_lines[start_idx:])
+
+
+def cmd_role_body(args: argparse.Namespace) -> int:
+    template_path = Path(os.path.expanduser(args.template_file))
+    if not template_path.is_file():
+        _eprint(f"Error: template file not found: {template_path}")
+        return 2
+
+    try:
+        content = template_path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        _eprint(f"Error: failed to read template file {template_path}: {exc}")
+        return 2
+
+    try:
+        body = extract_role_body(content)
+    except ValueError as exc:
+        _eprint(f"Error: invalid frontmatter in {template_path}: {exc}")
+        return 2
+
+    sys.stdout.write(body)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 2: launch
+# ---------------------------------------------------------------------------
+
+
+def resolve_hc_bin(hc_bin_arg: str | None) -> str | None:
+    """Resolve hc binary in order: --hc-bin -> HC_BIN -> ~/.local/bin/hc -> PATH."""
+    if hc_bin_arg:
+        expanded = os.path.expanduser(hc_bin_arg)
+        if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
+            return expanded
+        found = shutil.which(expanded)
+        return found
+
+    env_hc = os.environ.get("HC_BIN", "").strip()
+    if env_hc:
+        expanded = os.path.expanduser(env_hc)
+        if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
+            return expanded
+        found = shutil.which(expanded)
+        return found
+
+    local_hc = os.path.expanduser("~/.local/bin/hc")
+    if os.path.isfile(local_hc) and os.access(local_hc, os.X_OK):
+        return local_hc
+
+    return shutil.which("hc")
+
+
+def _run_cmd(cmd: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
+def extract_status(info: dict[str, Any]) -> tuple[str, str | None, str | None]:
+    """Extract (state, kind, msg) from hc get JSON where status may be dict or str."""
+    raw_status = info.get("status")
+    if isinstance(raw_status, dict):
+        state = str(raw_status.get("state") or "").strip().lower()
+        kind_val = raw_status.get("kind")
+        msg_val = raw_status.get("msg")
+        kind = str(kind_val).strip().lower() if kind_val is not None else None
+        msg = str(msg_val) if msg_val is not None else None
+        return state, kind, msg
+    if isinstance(raw_status, str):
+        return raw_status.strip().lower(), None, None
+    return "", None, None
+
+
+def has_unsafe_dialog(screen: str, status_msg: str | None = None) -> bool:
+    """Detect any out-of-workspace / file-edit permission dialog that must NEVER be auto-accepted."""
+    combined = screen.lower()
+    if status_msg:
+        combined = f"{combined}\n{status_msg.lower()}"
+    return any(pat in combined for pat in UNSAFE_DIALOG_PATTERNS)
+
+
+def has_trust_dialog(screen: str) -> bool:
+    """Return True strictly when the folder trust dialog is explicitly visible."""
+    return "Do you trust" in screen and "Yes, I trust this folder" in screen
+
+
+def is_banner_fake_blocked(
+    screen: str,
+    status_msg: str | None = None,
+    status_kind: str | None = None,
+) -> bool:
+    """Detect announcement banner causing false blocked state."""
+    if status_kind == "permission":
+        return False
+    if has_unsafe_dialog(screen, status_msg):
+        return False
+    if "Do you trust" in screen:
+        return False
+    return "Auto mode:" in screen
+
+
+def parse_run_first_message(run_stdout: str) -> bool | None:
+    """Inspect hc run stdout for explicit first message delivery status."""
+    lower = run_stdout.lower()
+    if "first message not sent" in lower:
+        return False
+    if "first message sent" in lower:
+        return True
+    return None
+
+
+def parse_run_address(run_stdout: str) -> str | None:
+    """Extract terminal address from 't63 started; ...' if present."""
+    for line in run_stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1].startswith("started"):
+            return parts[0]
+    return None
+
+
+def determine_first_message_sent(
+    info: dict[str, Any],
+    run_first_msg_sent: bool | None,
+    screen: str,
+) -> bool:
+    """Determine whether the template first_message (role rules) was delivered."""
+    fm = info.get("first_message")
+    if isinstance(fm, dict) and isinstance(fm.get("sent"), bool):
+        return fm["sent"]
+
+    if run_first_msg_sent is True:
+        return True
+    if run_first_msg_sent is False:
+        return False
+
+    if "Rules:" in screen:
+        return True
+
+    turn = info.get("turn")
+    if isinstance(turn, int) and turn >= 1:
+        return True
+
+    return False
+
+
+def _emit_launch_result(result: dict[str, Any], as_json: bool) -> int:
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        status_label = "OK" if result["ok"] else "FAILED"
+        print(
+            f"[{status_label}] name={result['name']} address={result['address']} "
+            f"status={result['status']} trust_enters={result['trust_enters_sent']} "
+            f"first_message_sent={result['first_message_sent']} "
+            f"needs_role_prefix={result['needs_role_prefix']} "
+            f"needs_force_send={result['needs_force_send']} reason={result['reason']}"
+        )
+    return 0 if result["ok"] else 1
+
+
+def _make_launch_result(
+    *,
+    ok: bool,
+    name: str,
+    address: str | None = None,
+    status: str | None = None,
+    trust_enters_sent: int = 0,
+    first_message_sent: bool = False,
+    needs_role_prefix: bool = True,
+    needs_force_send: bool = False,
+    reason: str = "",
+) -> dict[str, Any]:
+    return {
+        "ok": ok,
+        "name": name,
+        "address": address,
+        "status": status,
+        "trust_enters_sent": trust_enters_sent,
+        "first_message_sent": first_message_sent,
+        "needs_role_prefix": needs_role_prefix,
+        "needs_force_send": needs_force_send,
+        "reason": reason,
+    }
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    if args.max_trust_enters < 0:
+        _eprint("Error: --max-trust-enters must be >= 0")
+        return 2
+    if args.wait_timeout <= 0:
+        _eprint("Error: --wait-timeout must be > 0")
+        return 2
+
+    name: str = args.name
+    cwd: str = os.path.expanduser(args.cwd)
+    template: str = args.template
+    max_trust_enters: int = args.max_trust_enters
+    wait_timeout: int = args.wait_timeout
+    as_json: bool = args.json
+
+    hc_bin = resolve_hc_bin(args.hc_bin)
+    if not hc_bin:
+        _eprint("Error: hc binary not found.")
+        return _emit_launch_result(
+            _make_launch_result(ok=False, name=name, reason="HC_NOT_FOUND"),
+            as_json,
+        )
+
+    # 1. Single RD guardrail via hc ls
+    ls_proc = _run_cmd([hc_bin, "ls"])
+    if ls_proc.returncode != 0:
+        _eprint(f"Error: hc ls failed (rc={ls_proc.returncode}): {ls_proc.stderr.strip()}")
+        return _emit_launch_result(
+            _make_launch_result(ok=False, name=name, reason="HC_LS_FAILED"),
+            as_json,
+        )
+
+    try:
+        ls_data = json.loads(ls_proc.stdout)
+    except json.JSONDecodeError as exc:
+        _eprint(f"Error: failed to parse hc ls JSON: {exc}")
+        return _emit_launch_result(
+            _make_launch_result(ok=False, name=name, reason="HC_LS_INVALID_JSON"),
+            as_json,
+        )
+
+    if isinstance(ls_data, dict):
+        terminals = ls_data.get("terminals", [])
+    elif isinstance(ls_data, list):
+        terminals = ls_data
+    else:
+        terminals = []
+
+    if not isinstance(terminals, list):
+        _eprint("Error: hc ls JSON 'terminals' is not a list.")
+        return _emit_launch_result(
+            _make_launch_result(ok=False, name=name, reason="HC_LS_INVALID_JSON"),
+            as_json,
+        )
+
+    for term in terminals:
+        if not isinstance(term, dict):
+            continue
+        t_name = term.get("name")
+        t_template = term.get("template")
+        t_state = str(term.get("state") or "").strip().lower()
+        if t_name == name:
+            _eprint(f"Error: terminal '{name}' already exists (state={t_state or 'unknown'}).")
+            return _emit_launch_result(
+                _make_launch_result(ok=False, name=name, reason="NAME_ALREADY_EXISTS"),
+                as_json,
+            )
+        if t_state == "live" and (t_name in RD_ROLE_NAMES or t_template in RD_ROLE_NAMES):
+            _eprint(
+                f"Error: single-RD guardrail blocked launch; live RD terminal exists: "
+                f"name={t_name}, template={t_template}"
+            )
+            return _emit_launch_result(
+                _make_launch_result(ok=False, name=name, reason="SINGLE_RD_CONFLICT"),
+                as_json,
+            )
+
+    # 2. Launch without task (launch/dispatch separation)
+    run_proc = _run_cmd([hc_bin, "run", "--bg", "--name", name, "--cwd", cwd, template])
+    if run_proc.returncode != 0:
+        _eprint(f"Error: hc run failed (rc={run_proc.returncode}): {run_proc.stderr.strip()}")
+        return _emit_launch_result(
+            _make_launch_result(ok=False, name=name, reason="HC_RUN_FAILED"),
+            as_json,
+        )
+
+    run_first_msg_sent = parse_run_first_message(run_proc.stdout)
+    address: str | None = parse_run_address(run_proc.stdout)
+
+    # 3. Safe trust dialog handling loop
+    trust_enters_sent = 0
+    needs_force_send = False
+    latest_info: dict[str, Any] = {}
+    latest_state: str = ""
+    latest_screen: str = ""
+    ready = False
+    reason = ""
+
+    max_polls = max_trust_enters + 4
+    for _ in range(max_polls):
+        _run_cmd([hc_bin, "wait", "--timeout", str(wait_timeout), name])
+
+        get_proc = _run_cmd([hc_bin, "get", name])
+        if get_proc.returncode != 0:
+            _eprint(f"Error: hc get {name} failed (rc={get_proc.returncode}): {get_proc.stderr.strip()}")
+            return _emit_launch_result(
+                _make_launch_result(
+                    ok=False,
+                    name=name,
+                    address=address,
+                    status=latest_state or None,
+                    trust_enters_sent=trust_enters_sent,
+                    reason="HC_GET_FAILED",
+                ),
+                as_json,
+            )
+
+        try:
+            info = json.loads(get_proc.stdout)
+        except json.JSONDecodeError as exc:
+            _eprint(f"Error: failed to parse hc get JSON: {exc}")
+            return _emit_launch_result(
+                _make_launch_result(
+                    ok=False,
+                    name=name,
+                    address=address,
+                    status=latest_state or None,
+                    trust_enters_sent=trust_enters_sent,
+                    reason="HC_GET_INVALID_JSON",
+                ),
+                as_json,
+            )
+
+        if not isinstance(info, dict):
+            info = {}
+
+        latest_info = info
+        if isinstance(info.get("address"), str) and info["address"]:
+            address = info["address"]
+
+        state, kind, status_msg = extract_status(info)
+        latest_state = state
+
+        read_proc = _run_cmd([hc_bin, "read", "--lines", "35", name])
+        latest_screen = read_proc.stdout if read_proc.returncode == 0 else ""
+
+        # Ready states
+        if state in ("idle", "done") and kind != "permission":
+            ready = True
+            reason = "READY"
+            break
+
+        # SAFETY BOTTOM LINE: never send keys on out-of-workspace / file permission prompts
+        if has_unsafe_dialog(latest_screen, status_msg):
+            _eprint(f"Error: unsafe permission dialog detected on '{name}'; refusing to send keys.")
+            return _emit_launch_result(
+                _make_launch_result(
+                    ok=False,
+                    name=name,
+                    address=address,
+                    status=state or None,
+                    trust_enters_sent=trust_enters_sent,
+                    first_message_sent=False,
+                    needs_role_prefix=True,
+                    needs_force_send=False,
+                    reason="BLOCKED_UNSAFE_DIALOG",
+                ),
+                as_json,
+            )
+
+        # Explicit folder trust dialog ONLY
+        if state == "blocked" and has_trust_dialog(latest_screen):
+            if trust_enters_sent < max_trust_enters:
+                keys_proc = _run_cmd([hc_bin, "keys", name, "enter"])
+                if keys_proc.returncode != 0:
+                    _eprint(
+                        f"Error: hc keys {name} enter failed (rc={keys_proc.returncode}): "
+                        f"{keys_proc.stderr.strip()}"
+                    )
+                    return _emit_launch_result(
+                        _make_launch_result(
+                            ok=False,
+                            name=name,
+                            address=address,
+                            status=state,
+                            trust_enters_sent=trust_enters_sent,
+                            reason="HC_KEYS_FAILED",
+                        ),
+                        as_json,
+                    )
+                trust_enters_sent += 1
+                continue
+            _eprint(
+                f"Error: terminal '{name}' remained on trust dialog after "
+                f"{trust_enters_sent} Enter key(s)."
+            )
+            return _emit_launch_result(
+                _make_launch_result(
+                    ok=False,
+                    name=name,
+                    address=address,
+                    status=state,
+                    trust_enters_sent=trust_enters_sent,
+                    reason="TRUST_DIALOG_MAX_RETRIES",
+                ),
+                as_json,
+            )
+
+        # Announcement banner false blocked state
+        if state == "blocked" and is_banner_fake_blocked(latest_screen, status_msg, kind):
+            needs_force_send = True
+            ready = True
+            reason = "READY_BANNER_BLOCKED"
+            break
+
+        # Unknown blocked state: do NOT press keys
+        if state == "blocked":
+            _eprint(f"Error: terminal '{name}' is in unknown blocked state; refusing to send keys.")
+            return _emit_launch_result(
+                _make_launch_result(
+                    ok=False,
+                    name=name,
+                    address=address,
+                    status=state,
+                    trust_enters_sent=trust_enters_sent,
+                    reason="BLOCKED_UNKNOWN",
+                ),
+                as_json,
+            )
+
+        # Terminal error / exited
+        if state in ("error", "exited", "dead", "stopped"):
+            _eprint(f"Error: terminal '{name}' entered terminal state '{state}'.")
+            return _emit_launch_result(
+                _make_launch_result(
+                    ok=False,
+                    name=name,
+                    address=address,
+                    status=state,
+                    trust_enters_sent=trust_enters_sent,
+                    reason=f"TERMINAL_{state.upper()}",
+                ),
+                as_json,
+            )
+
+    if not ready:
+        _eprint(f"Error: terminal '{name}' did not become ready (last status={latest_state or 'unknown'}).")
+        return _emit_launch_result(
+            _make_launch_result(
+                ok=False,
+                name=name,
+                address=address,
+                status=latest_state or None,
+                trust_enters_sent=trust_enters_sent,
+                reason="WAIT_TIMEOUT",
+            ),
+            as_json,
+        )
+
+    first_message_sent = determine_first_message_sent(
+        latest_info,
+        run_first_msg_sent,
+        latest_screen,
+    )
+    needs_role_prefix = not first_message_sent
+
+    return _emit_launch_result(
+        _make_launch_result(
+            ok=True,
+            name=name,
+            address=address,
+            status=latest_state or None,
+            trust_enters_sent=trust_enters_sent,
+            first_message_sent=first_message_sent,
+            needs_role_prefix=needs_role_prefix,
+            needs_force_send=needs_force_send,
+            reason=reason,
+        ),
+        as_json,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 3: audit
+# ---------------------------------------------------------------------------
+
+
+def normalize_allow_rule(raw: str) -> tuple[str, bool]:
+    """Normalize an --allow path rule and block '..' traversal outside repo root.
+
+    Returns (normalized_path, is_dir_prefix).
+    Raises ValueError on invalid or escaping paths.
+    """
+    if not raw or not raw.strip():
+        raise ValueError("Empty --allow path is not permitted.")
+
+    cleaned = unicodedata.normalize("NFC", raw.replace("\\", "/"))
+    if cleaned.startswith("/"):
+        raise ValueError(f"Absolute path not allowed in --allow: {raw}")
+
+    is_dir = cleaned.endswith("/")
+    norm = posixpath.normpath(cleaned)
+
+    if norm == ".." or norm.startswith("../") or norm.startswith("/"):
+        raise ValueError(f"Path traversal outside repository root in --allow: {raw}")
+
+    if is_dir:
+        if norm == ".":
+            return "", True
+        return f"{norm}/", True
+
+    if norm == ".":
+        raise ValueError(f"Exact path '.' is invalid in --allow (use './' for repo prefix): {raw}")
+
+    return norm, False
+
+
+def normalize_repo_relpath(rel_path: str) -> str | None:
+    """Normalize a git-reported relative path; return None if unsafe."""
+    cleaned = unicodedata.normalize("NFC", rel_path.replace("\\", "/"))
+    if cleaned.startswith("/"):
+        return None
+    norm = posixpath.normpath(cleaned)
+    if norm in ("", ".", "..") or norm.startswith("../") or norm.startswith("/"):
+        return None
+    return norm
+
+
+def is_path_allowed(rel_path: str, rules: list[tuple[str, bool]]) -> bool:
+    """Return True if rel_path matches any normalized allow rule."""
+    norm = normalize_repo_relpath(rel_path)
+    if norm is None:
+        return False
+
+    for pattern, is_dir in rules:
+        if is_dir:
+            if pattern == "" or norm.startswith(pattern):
+                return True
+        else:
+            if norm == pattern:
+                return True
+    return False
+
+
+def parse_porcelain_z(raw_bytes: bytes) -> list[str]:
+    """Parse 'git status --porcelain -z' output into a deduplicated list of relative paths.
+
+    Handles spaces, non-ASCII (e.g. Chinese) filenames, and renames/copies ('XY new\\0old\\0').
+    """
+    if not raw_bytes:
+        return []
+
+    tokens = raw_bytes.split(b"\x00")
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p_bytes: bytes) -> None:
+        p_str = p_bytes.decode("utf-8", errors="surrogateescape")
+        if p_str and p_str not in seen:
+            seen.add(p_str)
+            paths.append(p_str)
+
+    idx = 0
+    while idx < len(tokens):
+        entry = tokens[idx]
+        idx += 1
+        if not entry:
+            continue
+        if len(entry) < 4 or entry[2:3] != b" ":
+            continue
+        xy = entry[:2].decode("ascii", errors="replace")
+        path_bytes = entry[3:]
+        _add(path_bytes)
+        if "R" in xy or "C" in xy:
+            if idx < len(tokens):
+                orig_bytes = tokens[idx]
+                idx += 1
+                _add(orig_bytes)
+
+    return paths
+
+
+def _run_git_text(repo: Path, git_args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *git_args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def _run_git_bytes(repo: Path, git_args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *git_args],
+        capture_output=True,
+        check=False,
+    )
+
+
+def _is_within_repo(repo_resolved: Path, candidate: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(repo_resolved)
+        return True
+    except ValueError:
+        return False
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    if args.readonly and args.allow:
+        _eprint("Error: --readonly and --allow are mutually exclusive.")
+        return 2
+
+    if args.base_stash_count is not None and args.base_stash_count < 0:
+        _eprint("Error: --base-stash-count must be >= 0.")
+        return 2
+
+    repo = Path(os.path.expanduser(args.repo))
+    if not repo.is_dir():
+        _eprint(f"Error: repository directory does not exist: {repo}")
+        return 2
+
+    allow_rules: list[tuple[str, bool]] = []
+    if args.allow:
+        try:
+            for raw_rule in args.allow:
+                allow_rules.append(normalize_allow_rule(raw_rule))
+        except ValueError as exc:
+            _eprint(f"Error: {exc}")
+            return 2
+
+    # Verify it is a git worktree / repository and resolve toplevel
+    wt_check = _run_git_text(repo, ["rev-parse", "--is-inside-work-tree"])
+    if wt_check.returncode != 0 or wt_check.stdout.strip() != "true":
+        _eprint(f"Error: not a git repository/worktree: {repo} ({wt_check.stderr.strip()})")
+        return 2
+
+    toplevel_proc = _run_git_text(repo, ["rev-parse", "--show-toplevel"])
+    if toplevel_proc.returncode != 0 or not toplevel_proc.stdout.strip():
+        _eprint(f"Error: failed to resolve git toplevel for {repo}: {toplevel_proc.stderr.strip()}")
+        return 2
+    toplevel = Path(toplevel_proc.stdout.strip())
+
+    violations: list[str] = []
+
+    # 1. HEAD check
+    head_proc = _run_git_text(repo, ["rev-parse", "HEAD"])
+    head: str | None = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+    head_match: bool | None = None
+    if args.base_head is not None:
+        expected_head = args.base_head.strip()
+        if head is None:
+            head_match = False
+        elif head == expected_head:
+            head_match = True
+        else:
+            # Support short SHA matching if it resolves cleanly to the same commit
+            verify_proc = _run_git_text(repo, ["rev-parse", "--verify", f"{expected_head}^{{commit}}"])
+            head_match = verify_proc.returncode == 0 and verify_proc.stdout.strip() == head
+        if not head_match:
+            violations.append(f"HEAD changed: expected {expected_head}, got {head}")
+
+    # 2. Stash count check
+    stash_proc = _run_git_text(repo, ["stash", "list"])
+    if stash_proc.returncode != 0:
+        _eprint(f"Error: git stash list failed: {stash_proc.stderr.strip()}")
+        return 2
+    stash_count = len([line for line in stash_proc.stdout.splitlines() if line.strip()])
+    stash_match: bool | None = None
+    if args.base_stash_count is not None:
+        stash_match = stash_count == args.base_stash_count
+        if not stash_match:
+            violations.append(
+                f"Stash count changed: expected {args.base_stash_count}, got {stash_count}"
+            )
+
+    # 3. Changed files & boundary check
+    status_proc = _run_git_bytes(
+        repo,
+        ["-c", "core.quotepath=false", "status", "--porcelain", "-z", "-uall"],
+    )
+    if status_proc.returncode != 0:
+        err_msg = status_proc.stderr.decode("utf-8", errors="replace").strip()
+        _eprint(f"Error: git status failed: {err_msg}")
+        return 2
+
+    changed_files = parse_porcelain_z(status_proc.stdout)
+    out_of_scope: list[str] = []
+
+    if args.readonly:
+        out_of_scope = list(changed_files)
+        for path in out_of_scope:
+            violations.append(f"Readonly violation: modified/untracked file '{path}'")
+    elif allow_rules:
+        for path in changed_files:
+            if not is_path_allowed(path, allow_rules):
+                out_of_scope.append(path)
+                violations.append(f"Out-of-scope file: '{path}'")
+
+    # 4. Post-write hooks (unless --no-hooks)
+    hook_results: list[dict[str, Any]] = []
+    if not args.no_hooks:
+        toplevel_resolved = toplevel.resolve()
+        existing_files: list[tuple[str, Path]] = []
+        for rel_path in changed_files:
+            norm = normalize_repo_relpath(rel_path)
+            if norm is None:
+                continue
+            full_path = toplevel / norm
+            if full_path.is_file() and _is_within_repo(toplevel_resolved, full_path):
+                existing_files.append((rel_path, full_path))
+
+        # 4a. Unicode safety hook
+        unicode_script = os.path.expanduser(args.unicode_script)
+        if not os.path.isfile(unicode_script):
+            hook_results.append(
+                {
+                    "hook": "unicode-safety",
+                    "script": unicode_script,
+                    "status": "skipped",
+                    "reason": "script not found",
+                }
+            )
+        elif existing_files:
+            node_bin = shutil.which("node")
+            if not node_bin:
+                hook_results.append(
+                    {
+                        "hook": "unicode-safety",
+                        "script": unicode_script,
+                        "status": "failed",
+                        "reason": "node not found",
+                    }
+                )
+                violations.append("Hook failed (unicode-safety): node executable not found")
+            else:
+                for rel_path, full_path in existing_files:
+                    proc = _run_cmd([node_bin, unicode_script, str(full_path)])
+                    passed = proc.returncode == 0
+                    hook_results.append(
+                        {
+                            "hook": "unicode-safety",
+                            "file": rel_path,
+                            "returncode": proc.returncode,
+                            "status": "passed" if passed else "failed",
+                            "stdout": proc.stdout.strip(),
+                            "stderr": proc.stderr.strip(),
+                        }
+                    )
+                    if not passed:
+                        violations.append(
+                            f"Hook failed (unicode-safety) on '{rel_path}' (rc={proc.returncode})"
+                        )
+
+        # 4b. Japanese vocabulary hook (.md / .txt only)
+        ja_script = os.path.expanduser(args.ja_vocab_script)
+        ja_targets = [
+            (rel_path, full_path)
+            for rel_path, full_path in existing_files
+            if full_path.suffix.lower() in JA_VOCAB_SUFFIXES
+        ]
+        if not os.path.isfile(ja_script):
+            hook_results.append(
+                {
+                    "hook": "ja-vocab",
+                    "script": ja_script,
+                    "status": "skipped",
+                    "reason": "script not found",
+                }
+            )
+        elif ja_targets:
+            bash_bin = shutil.which("bash") or "/bin/bash"
+            for rel_path, full_path in ja_targets:
+                proc = _run_cmd([bash_bin, ja_script, str(full_path)])
+                passed = proc.returncode == 0
+                hook_results.append(
+                    {
+                        "hook": "ja-vocab",
+                        "file": rel_path,
+                        "returncode": proc.returncode,
+                        "status": "passed" if passed else "failed",
+                        "stdout": proc.stdout.strip(),
+                        "stderr": proc.stderr.strip(),
+                    }
+                )
+                if not passed:
+                    violations.append(
+                        f"Hook failed (ja-vocab) on '{rel_path}' (rc={proc.returncode})"
+                    )
+
+    ok = len(violations) == 0
+    result: dict[str, Any] = {
+        "ok": ok,
+        "head": head,
+        "head_match": head_match,
+        "stash_count": stash_count,
+        "stash_match": stash_match,
+        "changed_files": changed_files,
+        "out_of_scope": out_of_scope,
+        "hook_results": hook_results,
+        "violations": violations,
+    }
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        status_label = "PASS" if ok else "FAIL"
+        print(
+            f"[{status_label}] head={head} changed={len(changed_files)} "
+            f"out_of_scope={len(out_of_scope)} violations={len(violations)}"
+        )
+        for v in violations:
+            print(f"  - {v}")
+
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------------------
+# CLI entrypoint
+# ---------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="agy-helper",
+        description="Launch helper and post-task unsandboxed audit tool for rd-gemini (agy).",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # role-body
+    p_role = subparsers.add_parser(
+        "role-body",
+        help="Strip YAML frontmatter from a template markdown file and print the body.",
+    )
+    p_role.add_argument(
+        "--template-file",
+        default=DEFAULT_TEMPLATE_FILE,
+        help=f"Path to template markdown file (default: {DEFAULT_TEMPLATE_FILE})",
+    )
+    p_role.set_defaults(func=cmd_role_body)
+
+    # launch
+    p_launch = subparsers.add_parser(
+        "launch",
+        help="Safely launch rd-gemini via hc with single-RD guardrail and trust-dialog handling.",
+    )
+    p_launch.add_argument("--name", required=True, help="Terminal name (e.g. rd-gemini)")
+    p_launch.add_argument("--cwd", required=True, help="Working directory / worktree path")
+    p_launch.add_argument("--template", default="rd-gemini", help="Herdr template name")
+    p_launch.add_argument(
+        "--max-trust-enters",
+        type=int,
+        default=3,
+        help="Maximum Enter keypresses for explicit folder trust dialog (default: 3)",
+    )
+    p_launch.add_argument(
+        "--wait-timeout",
+        type=int,
+        default=15,
+        help="Timeout in seconds for each hc wait call (default: 15)",
+    )
+    p_launch.add_argument("--hc-bin", default=None, help="Explicit path to hc binary")
+    p_launch.add_argument("--json", action="store_true", help="Output JSON summary to stdout")
+    p_launch.set_defaults(func=cmd_launch)
+
+    # audit
+    p_audit = subparsers.add_parser(
+        "audit",
+        help="Post-task audit for unsandboxed agy: git HEAD/stash, file boundary, and write hooks.",
+    )
+    p_audit.add_argument("--repo", required=True, help="Path to git repository or worktree")
+    p_audit.add_argument("--base-head", default=None, help="Expected HEAD commit SHA")
+    p_audit.add_argument(
+        "--base-stash-count",
+        type=int,
+        default=None,
+        help="Expected number of git stash entries",
+    )
+    p_audit.add_argument(
+        "--readonly",
+        action="store_true",
+        help="Disallow any modified or untracked files (mutually exclusive with --allow)",
+    )
+    p_audit.add_argument(
+        "--allow",
+        nargs="+",
+        action="extend",
+        default=[],
+        help="Allowed relative file paths or directory prefixes ending with '/'",
+    )
+    p_audit.add_argument(
+        "--unicode-script",
+        default=DEFAULT_UNICODE_SCRIPT,
+        help=f"Path to unicode safety check JS script (default: {DEFAULT_UNICODE_SCRIPT})",
+    )
+    p_audit.add_argument(
+        "--ja-vocab-script",
+        default=DEFAULT_JA_VOCAB_SCRIPT,
+        help=f"Path to Japanese vocab check bash script (default: {DEFAULT_JA_VOCAB_SCRIPT})",
+    )
+    p_audit.add_argument(
+        "--no-hooks",
+        action="store_true",
+        help="Skip running post-write safety hooks",
+    )
+    p_audit.add_argument("--json", action="store_true", help="Output JSON summary to stdout")
+    p_audit.set_defaults(func=cmd_audit)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

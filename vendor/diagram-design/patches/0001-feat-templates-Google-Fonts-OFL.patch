@@ -1,0 +1,181 @@
+From 57a047a10e813971d2037b9caa208d05bc44b378 Mon Sep 17 00:00:00 2001
+From: ai-dev-workflow contributors <noreply@example.invalid>
+Date: Wed, 23 Sep 2026 05:17:09 +0800
+Subject: [PATCH 1/4] =?UTF-8?q?feat(templates):=20=E7=A7=BB=E9=99=A4=20Goo?=
+ =?UTF-8?q?gle=20Fonts=20=E5=A4=96=E9=80=A3=EF=BC=8C=E6=94=B9=E7=94=A8?=
+ =?UTF-8?q?=E6=9C=AC=E6=A9=9F=20OFL=20=E5=AD=97=E9=AB=94?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+產出的 HTML/SVG 原本會向 fonts.googleapis.com 請求字體，導致檢視者的
+IP 與 User-Agent 外送第三方。對外交付客戶報告時這是不可接受的。
+
+改動（5 個 template）：
+- 移除 <link href="https://fonts.googleapis.com/...">
+- --font-sans 擴展 'Noto Sans TC'
+- --font-serif 擴展 'Noto Serif TC'，置於 'Noto Serif' 之後、'Noto Serif KR'
+  之前（規範要求 Noto Serif 先於 CJK serif；本專案以繁中為主故 TC 先於 KR）
+
+刻意不用 @font-face：self_check.py 的 CSS_URL_RE 會把任何非 # 開頭的
+url() 判為 fail，data URI 亦然。字體改由本機提供（homebrew cask，
+皆為 SIL OFL 1.1）。單檔可攜性留待 subset + data URI 方案（T-005）。
+
+驗證：
+- 5 個 template 與 3 張繁中測試圖，fonts.googleapis.com 引用數皆為 0
+- Playwright 攔截所有 http(s) 請求：外部請求數 0
+- CDP getPlatformFontsForNode 確認實際字體為 Noto Sans TC + Geist
+  （非 PingFang TC）
+- 線上版 vs 離線版像素比對：明顯差異 0.0102%，視覺等價
+- self_check.py 三張圖全過
+---
+ skills/diagram-design/assets/template-dark.html     | 9 ++++++---
+ skills/diagram-design/assets/template-full.html     | 9 ++++++---
+ skills/diagram-design/assets/template-motion.html   | 9 ++++++---
+ skills/diagram-design/assets/template-terminal.html | 8 ++++----
+ skills/diagram-design/assets/template.html          | 9 ++++++---
+ 5 files changed, 28 insertions(+), 16 deletions(-)
+
+diff --git a/skills/diagram-design/assets/template-dark.html b/skills/diagram-design/assets/template-dark.html
+index be75e5c..d4b64a2 100644
+--- a/skills/diagram-design/assets/template-dark.html
++++ b/skills/diagram-design/assets/template-dark.html
+@@ -4,16 +4,19 @@
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   <title>Diagram</title>
+-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+   <style>
+     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
++    /* ponytail: native: locally-installed OFL fonts | upgrade if: 需要單檔可攜
++       （收件者機器沒裝字體），改走 subset + data URI 內嵌，見 T-005。
++       Google Fonts <link> 已移除：產出的 HTML 不得向第三方發出請求。
++       字體改由本機提供，皆為 SIL OFL 1.1，以 homebrew cask 安裝。 */
+     :root {
+       --color-paper:   #2d3142;   /* deep warm charcoal */
+       --color-ink:     #f5f5f5;   /* warm off-white */
+       --color-muted:   #bfc0c0;
+       --color-accent:  #f08a59;
+-      --font-sans:     'Geist', system-ui, sans-serif;
+-      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
++      --font-sans:     'Geist', 'Noto Sans TC', system-ui, sans-serif;
++      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif TC', 'Noto Serif KR', serif;
+       --font-mono:     'Geist Mono', ui-monospace, monospace;
+     }
+ 
+diff --git a/skills/diagram-design/assets/template-full.html b/skills/diagram-design/assets/template-full.html
+index 66b27d0..82b824a 100644
+--- a/skills/diagram-design/assets/template-full.html
++++ b/skills/diagram-design/assets/template-full.html
+@@ -4,11 +4,14 @@
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   <title>[PROJECT NAME] Architecture</title>
+-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+   <style>
+     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+ 
+     /* ── Tokens ─────────────────────────────────────────────────── */
++    /* ponytail: native: locally-installed OFL fonts | upgrade if: 需要單檔可攜
++       （收件者機器沒裝字體），改走 subset + data URI 內嵌，見 T-005。
++       Google Fonts <link> 已移除：產出的 HTML 不得向第三方發出請求。
++       字體改由本機提供，皆為 SIL OFL 1.1，以 homebrew cask 安裝。 */
+     :root {
+       --color-paper:       #f5f5f5;
+       --color-paper-2:     #ececec;
+@@ -20,8 +23,8 @@
+       --color-accent:      #eb6c36;
+       --color-accent-tint: rgba(235,108,54,0.08);
+       --color-link:        #2e5aa8;
+-      --font-sans:   'Geist', system-ui, sans-serif;
+-      --font-serif:  'Instrument Serif', 'Noto Serif', 'Noto Serif KR', 'Times New Roman', serif;
++      --font-sans:   'Geist', 'Noto Sans TC', system-ui, sans-serif;
++      --font-serif:  'Instrument Serif', 'Noto Serif', 'Noto Serif TC', 'Noto Serif KR', 'Times New Roman', serif;
+       --font-mono:   'Geist Mono', ui-monospace, Menlo, monospace;
+     }
+ 
+diff --git a/skills/diagram-design/assets/template-motion.html b/skills/diagram-design/assets/template-motion.html
+index 7a4646c..91bf6d3 100644
+--- a/skills/diagram-design/assets/template-motion.html
++++ b/skills/diagram-design/assets/template-motion.html
+@@ -4,9 +4,12 @@
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   <title>Motion diagram template</title>
+-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+   <style>
+     *, *::before, *::after { box-sizing: border-box; }
++    /* ponytail: native: locally-installed OFL fonts | upgrade if: 需要單檔可攜
++       （收件者機器沒裝字體），改走 subset + data URI 內嵌，見 T-005。
++       Google Fonts <link> 已移除：產出的 HTML 不得向第三方發出請求。
++       字體改由本機提供，皆為 SIL OFL 1.1，以 homebrew cask 安裝。 */
+     :root {
+       --color-paper: #f5f5f5;
+       --color-ink: #2d3142;
+@@ -14,8 +17,8 @@
+       --color-soft: #7a8399;
+       --color-accent: #eb6c36;
+       --color-rule: rgba(45,49,66,0.12);
+-      --font-sans: 'Geist', system-ui, sans-serif;
+-      --font-serif: 'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
++      --font-sans: 'Geist', 'Noto Sans TC', system-ui, sans-serif;
++      --font-serif: 'Instrument Serif', 'Noto Serif', 'Noto Serif TC', 'Noto Serif KR', serif;
+       --font-mono: 'Geist Mono', ui-monospace, monospace;
+       --motion-fast: 160ms;
+       --motion-step: 480ms;
+diff --git a/skills/diagram-design/assets/template-terminal.html b/skills/diagram-design/assets/template-terminal.html
+index efc271d..37fd540 100644
+--- a/skills/diagram-design/assets/template-terminal.html
++++ b/skills/diagram-design/assets/template-terminal.html
+@@ -4,10 +4,6 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>Diagram</title>
+-    <link
+-      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&display=swap"
+-      rel="stylesheet"
+-    />
+     <style>
+       *,
+       *::before,
+@@ -16,6 +12,10 @@
+         margin: 0;
+         padding: 0;
+       }
++      /* ponytail: native: locally-installed OFL fonts | upgrade if: 需要單檔可攜
++         （收件者機器沒裝字體），改走 subset + data URI 內嵌，見 T-005。
++         Google Fonts <link> 已移除：產出的 HTML 不得向第三方發出請求。
++         Geist Mono 改由本機提供，SIL OFL 1.1，以 homebrew cask 安裝。 */
+       :root {
+         --color-page: #0a0a0a;
+         --color-paper: #141414;
+diff --git a/skills/diagram-design/assets/template.html b/skills/diagram-design/assets/template.html
+index d617652..f942801 100644
+--- a/skills/diagram-design/assets/template.html
++++ b/skills/diagram-design/assets/template.html
+@@ -4,16 +4,19 @@
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   <title>Diagram</title>
+-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+   <style>
+     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
++    /* ponytail: native: locally-installed OFL fonts | upgrade if: 需要單檔可攜
++       （收件者機器沒裝字體），改走 subset + data URI 內嵌，見 T-005。
++       Google Fonts <link> 已移除：產出的 HTML 不得向第三方發出請求。
++       字體改由本機提供，皆為 SIL OFL 1.1，以 homebrew cask 安裝。 */
+     :root {
+       --color-paper:   #f5f5f5;   /* white-smoke */
+       --color-ink:     #2d3142;   /* jet-black */
+       --color-muted:   #4f5d75;   /* blue-slate */
+       --color-accent:  #eb6c36;   /* atomic-tangerine */
+-      --font-sans:     'Geist', system-ui, sans-serif;
+-      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
++      --font-sans:     'Geist', 'Noto Sans TC', system-ui, sans-serif;
++      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif TC', 'Noto Serif KR', serif;
+       --font-mono:     'Geist Mono', ui-monospace, monospace;
+     }
+ 
+-- 
+2.39.5 (Apple Git-154)
+

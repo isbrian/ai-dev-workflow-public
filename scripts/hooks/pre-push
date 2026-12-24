@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# T-046：git pre-push 稽核紀錄。
+# 每次推送附加一筆紀錄到 $(git rev-parse --git-common-dir)/push-audit.log（所有 worktree 共用）。
+# 任何錯誤一律靜默略過並 exit 0，絕不阻擋推送。
+
+# ponytail: stdlib: bash 參數展開遮罩 URL userinfo（僅處理 scheme://authority 中的 @，含 file://user:token@/path，不動 scp 形式與路徑中的 @）| upgrade if: 需支援 RFC 3986 完整 URL 解析
+mask_url_userinfo() {
+  local val="$1" url_scheme url_rest url_authority url_host url_path
+  case "${val}" in
+    *://*)
+      url_scheme="${val%%://*}"
+      url_rest="${val#*://}"
+      url_authority="${url_rest%%/*}"
+      case "${url_authority}" in
+        *@*)
+          url_host="${url_authority##*@}"
+          if [ "${url_rest}" = "${url_authority}" ]; then
+            val="${url_scheme}://***@${url_host}"
+          else
+            url_path="${url_rest#*/}"
+            val="${url_scheme}://***@${url_host}/${url_path}"
+          fi
+          ;;
+      esac
+      ;;
+  esac
+  printf '%s' "${val}"
+}
+
+remote_name="$(mask_url_userinfo "${1:--}")"
+remote_url="$(mask_url_userinfo "${2:--}")"
+
+common_dir="$(git rev-parse --git-common-dir 2>/dev/null)"
+[ -n "${common_dir}" ] || exit 0
+log_file="${common_dir}/push-audit.log"
+
+timestamp="$(date '+%F %T %z' 2>/dev/null)"
+[ -n "${timestamp}" ] || timestamp="-"
+
+pwd_val="${PWD:--}"
+
+env_line="HC_TERMINAL_ID=${HC_TERMINAL_ID:--} CLAUDECODE=${CLAUDECODE:--} TERM_PROGRAM=${TERM_PROGRAM:--} CODEX_SANDBOX=${CODEX_SANDBOX:--} USER=${USER:--}"
+
+refs=""
+while IFS= read -r line || [ -n "${line}" ]; do
+  [ -n "${line}" ] || continue
+  if [ -n "${refs}" ]; then
+    refs="${refs}
+ref: ${line}"
+  else
+    refs="ref: ${line}"
+  fi
+done
+[ -n "${refs}" ] || refs="ref: -"
+
+# ponytail: stdlib: ps -o ppid=,comm= 最多回溯 6 層（只記 comm 不記 args 以免洩漏 token）| upgrade if: 需跨平台支援非 POSIX ps
+proc_chain=""
+pid="${PPID:-}"
+depth=0
+while [ -n "${pid}" ] && [ "${depth}" -lt 6 ]; do
+  case "${pid}" in
+    ''|*[!0-9]*) break ;;
+  esac
+  [ "${pid}" -gt 0 ] 2>/dev/null || break
+  ps_out="$(ps -o ppid=,comm= -p "${pid}" 2>/dev/null)" || break
+  [ -n "${ps_out}" ] || break
+  ps_trimmed="${ps_out#"${ps_out%%[![:space:]]*}"}"
+  next_ppid="${ps_trimmed%%[[:space:]]*}"
+  comm="${ps_trimmed#"${next_ppid}"}"
+  comm="${comm#"${comm%%[![:space:]]*}"}"
+  [ -n "${comm}" ] || break
+  if [ -n "${proc_chain}" ]; then
+    proc_chain="${proc_chain} <- ${pid} ${comm}"
+  else
+    proc_chain="${pid} ${comm}"
+  fi
+  depth=$((depth + 1))
+  [ "${pid}" -eq 1 ] && break
+  [ "${next_ppid}" = "${pid}" ] && break
+  pid="${next_ppid}"
+done
+[ -n "${proc_chain}" ] || proc_chain="-"
+
+entry="=== ${timestamp} ===
+remote: ${remote_name} ${remote_url}
+pwd: ${pwd_val}
+env: ${env_line}
+proc: ${proc_chain}
+${refs}"
+
+{ printf '%s\n' "${entry}" >> "${log_file}"; } 2>/dev/null || true
+
+exit 0

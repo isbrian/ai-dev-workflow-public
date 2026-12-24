@@ -1,0 +1,67 @@
+From a1b3433797de7a38f6b132a1a824e009c7509e0a Mon Sep 17 00:00:00 2001
+From: ai-dev-workflow contributors <noreply@example.invalid>
+Date: Tue, 20 Oct 2026 02:21:39 +0800
+Subject: [PATCH] =?UTF-8?q?local-tw:=20=E6=94=B9=E7=82=BA=E4=BE=9D?=
+ =?UTF-8?q?=E9=9C=80=E6=B1=82=E8=A7=B8=E7=99=BC=EF=BC=8Cupdate=20=E5=8F=83?=
+ =?UTF-8?q?=E6=95=B8=E4=B8=8D=E5=9F=B7=E8=A1=8C=E4=BB=BB=E4=BD=95=E6=9B=B4?=
+ =?UTF-8?q?=E6=96=B0=E6=8C=87=E4=BB=A4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ai-dev-workflow ADR-0003 約束 2、4：上游 description 鼓勵主動觸發，與全域規則衝突；上游 update 流程對 git clone 安裝會跑 git pull && npm install，繞過釘版。
+---
+ skills/answer-me-with-html/SKILL.md           | 19 +++++++++----------
+ .../references/settings.md                    |  2 +-
+ 2 files changed, 10 insertions(+), 11 deletions(-)
+
+diff --git a/skills/answer-me-with-html/SKILL.md b/skills/answer-me-with-html/SKILL.md
+index 12437e4..828274e 100644
+--- a/skills/answer-me-with-html/SKILL.md
++++ b/skills/answer-me-with-html/SKILL.md
+@@ -3,16 +3,13 @@ name: answer-me-with-html
+ argument-hint: "[config [key value] | clean | update]"
+ description: >-
+   Turns an answer into a one-page visual HTML explainer: the model writes a short Markdown draft and
+-  the bundled CLI builds one page. Use it proactively and liberally, without being asked, whenever a
+-  page would help the reader more than plain text, even if plain text would also work: any explanation
+-  of how something works or how parts relate (flow, request path, architecture, code or folder
+-  structure, state machine, lifecycle, history); any comparison, trade-off or decision with pros and
+-  cons; any diagnosis, review or investigation, especially with several causes or findings to rank;
+-  any answer with a table, a numbered or ranked list, steps, branches or several sections; or when the
+-  user says "I don't get it / draw it / explain visually / 讲讲原理 / 没看懂 / 画个图". When in doubt, use it: a
+-  page is quick and cheap to make. Also for explainer videos ("make a video", "做个视频") and for changing
+-  its settings. Skip only for small talk, a trivial one-line answer, or when the user asks for plain
+-  text.
++  the bundled CLI builds one page. Use it only when the user asks for a page or a visual answer: "畫成頁面
++  / 做成頁面 / 用 HTML 解釋 / 畫個圖 / 畫出來 / 圖解 / 看不懂，畫給我看 / make a page / draw it / explain
++  visually / I don't get it, show me", or when they reply to a page this skill made. Also for explainer
++  videos when asked ("做個影片", "make a video") and for its settings (`config`, `clean`, `update`).
++  Do not use it unprompted: by default answer in plain text, even for explanations, comparisons,
++  reviews and investigations. Never use it for documents that go into a repository (use Mermaid) or
++  for deliverable images (use diagram-design).
+ ---
+ 
+ # Answer me with HTML: answer a complex question with one HTML page
+@@ -29,6 +26,8 @@ When the arguments start with `config`, `clean` or `update`, or the user asks to
+ 
+ ## 1. Decide: produce a page or not
+ 
++When the user asked for a page or a visual answer, produce one. Use the list below only to choose which parts of the answer go on the page.
++
+ Produce a page if any of these is true:
+ - There are ≥3 interrelated concepts, and the reader needs to see how they relate.
+ - There is a flow, protocol, call chain or state transition (especially with branches or several actors).
+diff --git a/skills/answer-me-with-html/references/settings.md b/skills/answer-me-with-html/references/settings.md
+index bc30712..cd21f43 100644
+--- a/skills/answer-me-with-html/references/settings.md
++++ b/skills/answer-me-with-html/references/settings.md
+@@ -16,4 +16,4 @@ When the user asks for a ready-made theme ("use the comic theme", "install the m
+ 
+ When the arguments start with `clean`, or the user asks to clean up pages / the cache: first run `am clean --dry-run` and tell the user how many items and how much space will be deleted. Run `am clean` only after the user agrees (add `--all` to delete all pages and videos, `--days N` to change how many days to keep).
+ 
+-When the arguments start with `update`, or the user asks to update this skill: update according to how it was installed. Installed with `npx skills`: run `npx skills update answer-me-with-html -y`. Installed as a Claude Code plugin: run `claude plugin update answer-me-with-html@answer-me-with-html` (or ask the user to click Update now in `/plugin` → Installed), then ask the user to run `/reload-plugins`. Installed with git clone: run `git pull && npm install` in the repository directory. Installed as a DSH plugin: run `dsh plugin --profile <name> up <package>`, with the profile and package names read out of the copy's own path (`~/.dsh/profiles/<name>/node_modules/<package>/…`); when the CLI prints an `! Update hint` or the page shows a new-version button, the exact command is already filled in — use it as printed.
++When the arguments start with `update`, or the user asks to update this skill: **run no update command.** This copy is a pinned, audited vendor install managed by the ai-dev-workflow repository (local patch, not upstream). Do not run `npx skills update`, `claude plugin update`, `git pull`, `git checkout`, `npm install` or any command printed by an `! Update hint`. Tell the user that updates are manual and audited, and point them to the "更新上游版本" section of `PINNED_COMMIT.md` in the vendor folder. Find the folder with `readlink ~/.claude/skills/answer-me-with-html`: `PINNED_COMMIT.md` sits two levels above the skill folder, next to `upstream/`.
+-- 
+2.39.5 (Apple Git-154)
+

@@ -1,0 +1,169 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:ai-dev-workflow:schema:task-report",
+  "title": "Task Report Frontmatter",
+  "description": "Frontmatter schema for task-level reports produced by dispatch-task-execution skill. 規範來源：REFERENCE.md §6.2。欄位組成依 repo 實際使用現況（2026-11-26 盤點 report/ 31 檔）：T-001～T-014 用 id，T-015～T-021 用 task_id 並帶 scope／branch／spec／umbrella，兩種寫法皆接受。",
+  "type": "object",
+  "required": ["type", "generated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "task-report",
+      "description": "固定為 task-report，與 phase-report 區分"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{3}$",
+      "description": "任務 ID，格式 T-XXX，與檔名前綴一致（現行慣例）"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{3}$",
+      "description": "任務 ID，格式 T-XXX（相容別名，與 task_id 同義；早期 T-001～T-014 報告使用）"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "需求名稱，與派工單需求欄一致（強烈建議填寫；T-016～T-018 歷史報告未填，schema 相容保留）"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "✅ 完成",
+        "🔄 重試中 (1/3)",
+        "🔄 重試中 (2/3)",
+        "🔄 重試中 (3/3)",
+        "⏸️ 暫停",
+        "⚠️ 等待",
+        "⚠️ 等待git commit",
+        "❌ 失敗"
+      ],
+      "description": "任務狀態，使用 REFERENCE.md §3 共用詞彙表。⚠️ 等待＝任務未完成、後續子項待續（部分完成）"
+    },
+    "retry_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "description": "當前任務重試次數，上限 3 次"
+    },
+    "pause_reason": {
+      "type": "string",
+      "enum": [
+        "-",
+        "規格書不足",
+        "重試達上限",
+        "原地打轉",
+        "環境問題",
+        "等待人工決策"
+      ],
+      "description": "僅當 status 為 ⏸️ 暫停時必填，使用 REFERENCE.md §4 子狀態表"
+    },
+    "started_at": {
+      "type": "string",
+      "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}_[0-9]{4}$",
+      "description": "任務開始處理的時間（cycle time 起點），格式 YYYY-MM-DD_HHmm"
+    },
+    "completed_at": {
+      "type": "string",
+      "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}_[0-9]{4}$",
+      "description": "任務完成的時間（cycle time 終點），格式 YYYY-MM-DD_HHmm。強烈建議填寫，但早期 T-001～T-014 報告未填，schema 相容保留"
+    },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}_[0-9]{4}$",
+      "description": "報告產生時間，格式 YYYY-MM-DD_HHmm"
+    },
+    "scope": {
+      "type": "string",
+      "description": "本工單的範圍描述（選填）"
+    },
+    "branch": {
+      "type": "string",
+      "description": "實作分支名稱（選填）"
+    },
+    "spec": {
+      "type": "string",
+      "description": "規格書路徑（選填）"
+    },
+    "umbrella": {
+      "type": "string",
+      "description": "總綱文件路徑（選填）"
+    },
+    "progress": {
+      "type": "string",
+      "description": "部分完成時的進度說明（選填，配合 status: ⚠️ 等待）"
+    },
+    "verify_status": {
+      "type": "string",
+      "enum": ["✅ 通過", "❌ 失敗", "⏳ 人工", "⏭️ 跳過"],
+      "description": "視覺驗收狀態,僅當任務驗收方式=browser-use 或 manual 時出現。T-004 派工 2026-06-16 新增。"
+    },
+    "verify_screenshots": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "驗收截圖相對路徑清單,相對專案根目錄。T-004 派工 2026-06-16 新增。"
+    }
+  },
+  "anyOf": [
+    {
+      "description": "任務 ID 必填：task_id（現行慣例）或 id（相容別名）擇一",
+      "required": ["task_id"]
+    },
+    {
+      "required": ["id"]
+    }
+  ],
+  "allOf": [
+    {
+      "description": "若 status 為 ⏸️ 暫停，pause_reason 不可為 -",
+      "if": {
+        "properties": { "status": { "const": "⏸️ 暫停" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "pause_reason": {
+            "not": { "const": "-" }
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "type": "task-report",
+      "task_id": "T-001",
+      "name": "CMS會員整合",
+      "status": "✅ 完成",
+      "retry_count": 0,
+      "pause_reason": "-",
+      "started_at": "2026-06-03_0900",
+      "completed_at": "2026-06-03_1700",
+      "generated_at": "2026-06-03_1700"
+    },
+    {
+      "type": "task-report",
+      "task_id": "T-003",
+      "name": "會員整合",
+      "status": "⏸️ 暫停",
+      "retry_count": 3,
+      "pause_reason": "重試達上限",
+      "started_at": "2026-06-03_1400",
+      "generated_at": "2026-06-03_1430"
+    },
+    {
+      "type": "task-report",
+      "task_id": "T-021",
+      "name": "版本與文件可信度",
+      "status": "⚠️ 等待",
+      "pause_reason": "-",
+      "started_at": "2026-11-25_2348",
+      "generated_at": "2026-11-26_0007",
+      "scope": "ai-dev-workflow",
+      "branch": "feature/T-021_版本與文件可信度",
+      "spec": "todo/spec/T-021-版本與文件可信度.md",
+      "progress": "P2-1、P2-2 完成（子項 2/6）；P2-3～P3-4 待續"
+    }
+  ]
+}

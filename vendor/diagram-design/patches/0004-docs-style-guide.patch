@@ -1,0 +1,38 @@
+From 0b7fcaeb629f0920f833ee85d886a9500da28365 Mon Sep 17 00:00:00 2001
+From: ai-dev-workflow contributors <noreply@example.invalid>
+Date: Wed, 23 Sep 2026 06:20:58 +0800
+Subject: [PATCH 4/4] =?UTF-8?q?docs(style-guide):=20=E4=B8=89=E4=BB=B6?=
+ =?UTF-8?q?=E7=B5=84=E9=A9=97=E8=AD=89=E8=B7=AF=E5=BE=91=E6=94=B9=E7=82=BA?=
+ =?UTF-8?q?=E5=85=A8=E5=8D=80=E9=85=8D=E7=BD=AE=E4=BD=8D=E7=BD=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+diagram-design 已從 專案/diagram-design 搬到 ai-dev-workflow/vendor/，
+定位為全區配置而非專案。更新驗證指令的路徑範例。
+---
+ skills/diagram-design/references/style-guide.md | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/skills/diagram-design/references/style-guide.md b/skills/diagram-design/references/style-guide.md
+index 4260a4d..60bd77c 100644
+--- a/skills/diagram-design/references/style-guide.md
++++ b/skills/diagram-design/references/style-guide.md
+@@ -279,10 +279,11 @@ T-003 在它全數回報 `OK` 的情況下，仍以肉眼抓到兩項缺陷：
+ **產圖後的最小驗證組合（三者缺一不可）**：
+ 
+ ```bash
+-PY=<專案>/.venv/bin/python
++DD=<ai-dev-workflow>/vendor/diagram-design        # 全區配置所在地，非專案目錄
++PY=$DD/.venv/bin/python
+ $PY ~/.claude/skills/diagram-design/scripts/self_check.py <file>.html   # 可存取性契約、單檔安全
+-$PY <專案>/upstream/scripts/lint-skin.py <file>.html                     # 顏色/字體/a11y ID 對照 style-guide
+-$PY <專案>/upstream/scripts/lint-render.py <file>.html                   # 斷網實際渲染（network: MAP * ~NOTFOUND）
++$PY $DD/upstream/scripts/lint-skin.py <file>.html                     # 顏色/字體/a11y ID 對照 style-guide
++$PY $DD/upstream/scripts/lint-render.py <file>.html                   # 斷網實際渲染（network: MAP * ~NOTFOUND）
+ ```
+ 
+ 三者都過之後，**仍要渲染成 PNG 用眼睛看過**——前兩個缺陷就是只有肉眼才抓得到的。
+-- 
+2.39.5 (Apple Git-154)
+

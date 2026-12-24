@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:ai-dev-workflow:schema:skill-frontmatter",
+  "title": "Skill Frontmatter",
+  "description": "Frontmatter schema for SKILL.md files in the skills directory. 規範來源：VS Code skill frontmatter schema 與本專案擴充",
+  "type": "object",
+  "required": ["name", "description"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "技能名稱，小寫英文 + 連字號（kebab-case）"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 10,
+      "description": "技能描述，VS Code 觸發判斷依據，至少 10 字元"
+    },
+    "user-invocable": {
+      "type": "boolean",
+      "description": "使用者是否可直接呼叫（slash command）"
+    },
+    "metadata": {
+      "type": "object",
+      "description": "擴充 metadata 區塊，VS Code 標準支援",
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "description": "Skill 版本號，格式 MAJOR.MINOR.PATCH；與 REFERENCE §6.1 文件類 version 欄位同一格式"
+        },
+        "last_reviewed": {
+          "type": "string",
+          "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}$",
+          "description": "最後檢視日期，格式 YYYY-MM-DD"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "name": "dispatch-task-execution",
+      "description": "Use when reading dispatch file (todo/todo.md) to execute tasks in order",
+      "user-invocable": false,
+      "metadata": {
+        "version": "1.10.0",
+        "last_reviewed": "2026-06-03"
+      }
+    }
+  ]
+}

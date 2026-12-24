@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:ai-dev-workflow:schema:review-report",
+  "title": "Review Report Frontmatter",
+  "description": "Frontmatter schema for code review reports produced by the code-review skill. 規範來源：skills/code-review/SKILL.md §Phase 5 產出審查報告。",
+  "type": "object",
+  "required": ["type", "target_sha", "base_sha", "verdict", "reviewed_at", "files_changed"],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "review",
+      "description": "固定為 review，與 task-report 區分"
+    },
+    "target_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "被審查的 commit SHA（短 SHA 或完整 SHA）"
+    },
+    "base_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "比較基準 commit SHA"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "warn", "fail"],
+      "description": "總體審查結論，對應 code-review skill §Phase 4 的處置表"
+    },
+    "reviewed_at": {
+      "type": "string",
+      "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}_[0-9]{4}$",
+      "description": "審查完成時間，格式 YYYY-MM-DD_HHmm"
+    },
+    "files_changed": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "本次審查的變更檔案數"
+    }
+  },
+  "examples": [
+    {
+      "type": "review",
+      "target_sha": "c3e7241",
+      "base_sha": "5404fd3",
+      "verdict": "pass",
+      "reviewed_at": "2026-06-04_1430",
+      "files_changed": 5
+    }
+  ]
+}

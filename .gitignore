@@ -1,0 +1,49 @@
+# 第三方 upstream clone —— 不進版控，改以 patch 檔保存我們的改動
+# 還原方式見各 vendor 的 PINNED_COMMIT.md
+vendor/diagram-design/upstream/
+vendor/answer-me-with-html/upstream/
+
+# Python 虛擬環境（含絕對路徑，不可攜）
+/.venv/
+vendor/diagram-design/.venv/
+
+# Claude Code 本地權限設定（含機器專屬路徑）
+vendor/diagram-design/.claude/
+
+# Python bytecode 快取
+# 系統 Python（3.9）會把 .pyc 集中寫到 ~/Library/Caches/com.apple.python/，但
+# venv／Homebrew 的 Python（如 vendor 的 python3.12）會在原始碼旁就地產生
+# skills/dispatch-task-execution/scripts/dispatch_tools/__pycache__/ → 汙染工作樹。
+__pycache__/
+*.py[cod]
+
+# openspec CLI 自動佈署的 Codex 端骨架（T-021 P3-4，2026-11-26 兩度補正）
+#
+# 處置：**部分納管**——4 支 opsx 4 階段 skill（openspec-*-change）納入版控，
+# 其餘（source-command-opsx-* 等 CLI 產物）維持忽略。
+#
+# 為什麼這樣切（2026-11-26 查證後定案）：
+#   - openspec-*-change 是 Codex 端 opsx 4 階段流程的入口。若整個 .agents/ 忽略，
+#     fresh clone 後 Codex 使用者在本 repo 內沒有這 4 支 skill——home 層 ~/.agents/skills/
+#     只有 2026-09-01 已棄用的 3 階段版（openspec-apply／openspec-archive／openspec-proposal），
+#     沒有 -change 系列可替代，而本 repo 未記錄 CLI 版本、無法自動重生。
+#   - 納入版控後，Codex 端與 Claude 端（.claude/）兩邊對稱，且 CLI 漂移會在 git status 現形。
+#   - source-command-opsx-* 是 CLI 為 Codex 產生的 source-command 包裝，沒有對應的
+#     Claude 端檔案、也非流程入口，維持忽略；CLI 重跑產生時不會弄髒工作樹。
+#
+# 兩邊副本必須一致：CLI 重跑若只重生一側，兩份會分歧 → tests/agents-dir-tracking-test.sh
+# 會用 cmp 逐位元組比對。來源與重生指令見 .claude/README.md。
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/openspec-apply-change/
+!.agents/skills/openspec-archive-change/
+!.agents/skills/openspec-explore/
+!.agents/skills/openspec-propose/
+!.agents/skills/openspec-*/SKILL.md
+
+# macOS Finder 系統檔
+.DS_Store
+
+# 本機多代理／並行開發暫存 worktree
+.worktrees/

@@ -1,0 +1,171 @@
+/* 經驗報告樣式 —— 零外連：只用本機字體，不載入任何遠端資源。
+ *
+ * 字體沿用 document-generation 第 71 行的 HTML 規範（瀏覽器有 fallback 機制，
+ * 與 PPTX 產製管線禁用 PingFang TC 的規則適用場景不同）。
+ * ponytail: native: CSS + 系統字體 | upgrade if: 需要跨機器像素一致，改走 PNG 交付
+ */
+
+:root {
+  --ink:        #1a1d21;
+  --ink-soft:   #565b63;
+  --ink-faint:  #8b9198;
+  --rule:       #e2e5e9;
+  --bg:         #ffffff;
+  --bg-sunk:    #f6f7f8;
+  --accent:     #1f5fa8;
+  --warn-bg:    #fff8e6;
+  --warn-edge:  #d9a441;
+  --stop-edge:  #c0392b;
+
+  --font-sans: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", -apple-system, system-ui, sans-serif;
+  --font-mono: "Geist Mono", "SF Mono", Menlo, "Noto Sans Mono CJK TC", monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0 auto;
+  padding: 3.5rem 1.5rem 6rem;
+  max-width: 54rem;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.75;
+  /* 中文不做字距調整，Han 筆畫密度已經夠高 */
+  letter-spacing: 0;
+}
+
+/* ── 標題 ─────────────────────────────────────────── */
+
+h1, h2, h3, h4 {
+  line-height: 1.35;
+  font-weight: 600;
+  margin: 2.5em 0 0.8em;
+}
+
+/* pandoc --standalone 的標題區塊（正文的第一個 H1 已由 md2html.sh 移除） */
+h1, header#title-block-header h1.title {
+  font-size: 1.95rem;
+  margin-top: 0;
+  padding-bottom: 0.6rem;
+  border-bottom: 2px solid var(--ink);
+}
+
+h2 {
+  font-size: 1.4rem;
+  padding-top: 1.6rem;
+  border-top: 1px solid var(--rule);
+}
+
+h3 { font-size: 1.12rem; }
+h4 { font-size: 1rem; color: var(--ink-soft); }
+
+/* ── 目錄 ─────────────────────────────────────────── */
+
+nav#TOC {
+  margin: 2.5rem 0 3rem;
+  padding: 1.25rem 1.5rem;
+  background: var(--bg-sunk);
+  border-left: 3px solid var(--ink-faint);
+  font-size: 0.92rem;
+}
+
+nav#TOC > ul { margin: 0; padding-left: 1.2rem; }
+nav#TOC ul ul { font-size: 0.95em; color: var(--ink-soft); }
+nav#TOC li { margin: 0.25em 0; }
+
+/* ── 表格：本類報告的主要載體 ──────────────────────── */
+
+table {
+  width: 100%;
+  margin: 1.5rem 0;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+
+thead th {
+  text-align: left;
+  font-weight: 600;
+  padding: 0.55rem 0.7rem;
+  border-bottom: 2px solid var(--ink);
+  white-space: nowrap;
+}
+
+tbody td {
+  padding: 0.55rem 0.7rem;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+
+tbody tr:hover { background: var(--bg-sunk); }
+
+/* 第一欄常是編號或項目名，給它固定的窄寬度 */
+tbody td:first-child { white-space: nowrap; }
+
+/* ── 程式碼 ───────────────────────────────────────── */
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  padding: 0.12em 0.35em;
+  background: var(--bg-sunk);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+}
+
+pre {
+  margin: 1.4rem 0;
+  padding: 1rem 1.2rem;
+  background: var(--bg-sunk);
+  border-left: 3px solid var(--ink-faint);
+  overflow-x: auto;
+  line-height: 1.6;
+}
+
+pre code {
+  padding: 0;
+  background: none;
+  border: none;
+  font-size: 0.85rem;
+}
+
+/* ── 引言：用來放「這份文件是什麼」的定位說明 ───────── */
+
+blockquote {
+  margin: 1.5rem 0;
+  padding: 0.9rem 1.2rem;
+  background: var(--warn-bg);
+  border-left: 3px solid var(--warn-edge);
+  color: var(--ink);
+}
+
+blockquote p { margin: 0.4em 0; }
+
+/* ── 其他 ─────────────────────────────────────────── */
+
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+
+hr { margin: 3rem 0; border: none; border-top: 1px solid var(--rule); }
+
+ul, ol { padding-left: 1.4rem; }
+li { margin: 0.3em 0; }
+
+/* 待辦清單：pandoc 會把 - [ ] 轉成 checkbox */
+input[type="checkbox"] { margin-right: 0.45em; }
+
+/* 標題／目錄之後的第一段定位資訊（報告日期、涵蓋期間） */
+h1 + p,
+nav#TOC + p { color: var(--ink-soft); font-size: 0.95rem; }
+
+strong { font-weight: 600; }
+
+@media print {
+  body { padding: 0; max-width: none; font-size: 11pt; }
+  nav#TOC { break-after: page; }
+  h2 { break-before: auto; break-after: avoid; }
+  table, pre, blockquote { break-inside: avoid; }
+  a { color: var(--ink); }
+}

@@ -1,0 +1,77 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:ai-dev-workflow:schema:reference-doc",
+  "title": "Reference Document Frontmatter",
+  "description": "Frontmatter schema for reference/guide/meta documents in the skills directory. 適用於 REFERENCE.md、QUICKSTART.md、CHANGELOG.md",
+  "type": "object",
+  "required": ["title", "type"],
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "文件標題"
+    },
+    "description": {
+      "type": "string",
+      "description": "文件說明"
+    },
+    "type": {
+      "type": "string",
+      "enum": ["reference", "guide", "meta"],
+      "description": "文件類型：reference=規格手冊、guide=入門指南、meta=中繼文件"
+    },
+    "scope": {
+      "type": "string",
+      "description": "適用範圍，通常為絕對路徑"
+    },
+    "audience": {
+      "type": "string",
+      "description": "目標讀者，如「開發者、PM、Tech Lead」"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "語意版本號，格式 MAJOR.MINOR.PATCH"
+    },
+    "last_reviewed": {
+      "type": "string",
+      "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}$",
+      "description": "最後檢視日期，格式 YYYY-MM-DD"
+    },
+    "machine_parsable": {
+      "type": "boolean",
+      "description": "是否為機器解析來源（規格手冊為 true）"
+    },
+    "sources": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "本檔吸收的來源檔案清單"
+    },
+    "supersedes": {
+      "type": ["boolean", "string"],
+      "description": "是否取代其他檔案（布林或檔名）"
+    }
+  },
+  "examples": [
+    {
+      "title": "Skills 參考手冊",
+      "type": "reference",
+      "version": "1.0.0",
+      "machine_parsable": true,
+      "last_reviewed": "2026-06-03"
+    },
+    {
+      "title": "跨 Skill 快速入門",
+      "description": "5 分鐘上手指南",
+      "type": "guide",
+      "audience": "開發者、PM、Tech Lead",
+      "last_reviewed": "2026-06-03"
+    },
+    {
+      "title": "Skills 變更日誌",
+      "type": "meta",
+      "scope": "~/.claude/skills/"
+    }
+  ]
+}
